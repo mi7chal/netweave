@@ -43,4 +43,4 @@ jobs:
             --notes "${body}"
 
           # Trigger Docker publish workflow directly to avoid GITHUB_TOKEN push suppression
-          gh workflow run docker-publish.yml --ref "${tag}" || true
+          gh workflow run docker-publish.yml --ref "${tag}"
