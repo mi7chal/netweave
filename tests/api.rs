@@ -14,6 +14,24 @@ use uuid::Uuid;
 
 static ENV_LOCK: Mutex<()> = Mutex::const_new(());
 
+const TEST_ADMIN_USER: &str = "integration-admin";
+const TEST_ADMIN_PASSWORD: &str = "integration-admin-password";
+
+fn unique_suffix() -> String {
+    Uuid::now_v7().simple().to_string()[20..].to_string()
+}
+
+async fn admin_service_and_cookie() -> (
+    tower::util::BoxCloneService<Request<Body>, axum::response::Response, std::convert::Infallible>,
+    String,
+) {
+    env::set_var("DEFAULT_ADMIN_USER", TEST_ADMIN_USER);
+    env::set_var("DEFAULT_ADMIN_PASSWORD", TEST_ADMIN_PASSWORD);
+    let mut service = app_service().await;
+    let cookie = login(&mut service, TEST_ADMIN_USER, TEST_ADMIN_PASSWORD).await;
+    (service, cookie)
+}
+
 async fn app_service(
 ) -> tower::util::BoxCloneService<Request<Body>, axum::response::Response, std::convert::Infallible>
 {
@@ -136,15 +154,7 @@ async fn public_settings_returns_only_public_keys() {
 #[ignore = "requires DATABASE_URL and running Postgres"]
 async fn admin_can_update_settings_via_authenticated_flow() {
     let _guard = ENV_LOCK.lock().await;
-    let id = Uuid::now_v7().simple().to_string();
-    let admin_user = format!("admin-{}", &id[..8]);
-    let admin_pass = "integration-admin-password";
-
-    env::set_var("DEFAULT_ADMIN_USER", &admin_user);
-    env::set_var("DEFAULT_ADMIN_PASSWORD", admin_pass);
-    let mut service = app_service().await;
-
-    let cookie = login(&mut service, &admin_user, admin_pass).await;
+    let (mut service, cookie) = admin_service_and_cookie().await;
 
     let update_req = Request::put("http://localhost/api/settings")
         .header(header::CONTENT_TYPE, "application/json")
@@ -171,15 +181,7 @@ async fn admin_can_update_settings_via_authenticated_flow() {
 #[ignore = "requires DATABASE_URL and running Postgres"]
 async fn authenticated_me_returns_logged_in_user() {
     let _guard = ENV_LOCK.lock().await;
-    let id = Uuid::now_v7().simple().to_string();
-    let admin_user = format!("admin-{}", &id[..8]);
-    let admin_pass = "integration-admin-password";
-
-    env::set_var("DEFAULT_ADMIN_USER", &admin_user);
-    env::set_var("DEFAULT_ADMIN_PASSWORD", admin_pass);
-    let mut service = app_service().await;
-
-    let cookie = login(&mut service, &admin_user, admin_pass).await;
+    let (mut service, cookie) = admin_service_and_cookie().await;
 
     let me_req = Request::get("http://localhost/api/auth/me")
         .header(header::COOKIE, cookie)
@@ -195,7 +197,10 @@ async fn authenticated_me_returns_logged_in_user() {
 
     assert_eq!(me_resp.status(), StatusCode::OK);
     let me_json = response_json(me_resp).await;
-    assert_eq!(me_json.get("username"), Some(&Value::String(admin_user)));
+    assert_eq!(
+        me_json.get("username"),
+        Some(&Value::String(TEST_ADMIN_USER.to_string()))
+    );
     assert_eq!(
         me_json.get("role"),
         Some(&Value::String("ADMIN".to_string()))
@@ -226,17 +231,9 @@ async fn me_without_session_returns_401() {
 #[ignore = "requires DATABASE_URL and running Postgres"]
 async fn viewer_user_is_forbidden_from_admin_routes() {
     let _guard = ENV_LOCK.lock().await;
-    let id = Uuid::now_v7().simple().to_string();
-    let admin_user = format!("admin-{}", &id[..8]);
-    let admin_pass = "integration-admin-password";
-    let viewer_user = format!("viewer-{}", &id[..8]);
+    let viewer_user = format!("viewer-{}", unique_suffix());
     let viewer_pass = "integration-viewer-password";
-
-    env::set_var("DEFAULT_ADMIN_USER", &admin_user);
-    env::set_var("DEFAULT_ADMIN_PASSWORD", admin_pass);
-    let mut service = app_service().await;
-
-    let admin_cookie = login(&mut service, &admin_user, admin_pass).await;
+    let (mut service, admin_cookie) = admin_service_and_cookie().await;
 
     let create_viewer_req = Request::post("http://localhost/api/users")
         .header(header::CONTENT_TYPE, "application/json")
@@ -316,23 +313,16 @@ async fn unauthenticated_dashboard_only_returns_public_services() {
 #[ignore = "requires DATABASE_URL and running Postgres"]
 async fn duplicate_username_registration_is_rejected_with_conflict() {
     let _guard = ENV_LOCK.lock().await;
-    let id = Uuid::now_v7().simple().to_string();
-    let admin_user = format!("admin-{}", &id[..8]);
-    let admin_pass = "integration-admin-password";
-
-    env::set_var("DEFAULT_ADMIN_USER", &admin_user);
-    env::set_var("DEFAULT_ADMIN_PASSWORD", admin_pass);
-    let mut service = app_service().await;
-
-    let admin_cookie = login(&mut service, &admin_user, admin_pass).await;
+    let suffix = unique_suffix();
+    let (mut service, admin_cookie) = admin_service_and_cookie().await;
 
     let create_dup_req = Request::post("http://localhost/api/users")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::COOKIE, admin_cookie)
         .body(Body::from(
             json!({
-                "username": admin_user,
-                "email": format!("unique-{}@example.com", id),
+                "username": TEST_ADMIN_USER,
+                "email": format!("unique-{}@example.com", suffix),
                 "role": "VIEWER",
                 "password": "some-password",
                 "is_active": true
@@ -360,15 +350,7 @@ async fn duplicate_username_registration_is_rejected_with_conflict() {
 #[ignore = "requires DATABASE_URL and running Postgres"]
 async fn last_admin_protection_prevents_deleting_or_demoting_only_admin() {
     let _guard = ENV_LOCK.lock().await;
-    let id = Uuid::now_v7().simple().to_string();
-    let admin_user = format!("admin-{}", &id[..8]);
-    let admin_pass = "integration-admin-password";
-
-    env::set_var("DEFAULT_ADMIN_USER", &admin_user);
-    env::set_var("DEFAULT_ADMIN_PASSWORD", admin_pass);
-    let mut service = app_service().await;
-
-    let admin_cookie = login(&mut service, &admin_user, admin_pass).await;
+    let (mut service, admin_cookie) = admin_service_and_cookie().await;
 
     // Get current user ID
     let me_req = Request::get("http://localhost/api/auth/me")
@@ -412,15 +394,8 @@ async fn last_admin_protection_prevents_deleting_or_demoting_only_admin() {
 #[ignore = "requires DATABASE_URL and running Postgres"]
 async fn ip_conflict_returns_409() {
     let _guard = ENV_LOCK.lock().await;
-    let id = Uuid::now_v7().simple().to_string();
-    let admin_user = format!("admin-{}", &id[..8]);
-    let admin_pass = "integration-admin-password";
-
-    env::set_var("DEFAULT_ADMIN_USER", &admin_user);
-    env::set_var("DEFAULT_ADMIN_PASSWORD", admin_pass);
-    let mut service = app_service().await;
-
-    let admin_cookie = login(&mut service, &admin_user, admin_pass).await;
+    let suffix = unique_suffix();
+    let (mut service, admin_cookie) = admin_service_and_cookie().await;
 
     // Create a test network
     let net_req = Request::post("http://localhost/api/networks")
@@ -428,7 +403,7 @@ async fn ip_conflict_returns_409() {
         .header(header::COOKIE, &admin_cookie)
         .body(Body::from(
             json!({
-                "name": format!("net-{}", &id[..8]),
+                "name": format!("net-{}", suffix),
                 "cidr": "10.99.0.0/24"
             })
             .to_string(),
@@ -488,17 +463,9 @@ async fn ip_conflict_returns_409() {
 #[ignore = "requires DATABASE_URL and running Postgres"]
 async fn device_search_ilike_matches_case_insensitively() {
     let _guard = ENV_LOCK.lock().await;
-    let id = Uuid::now_v7().simple().to_string();
-    let admin_user = format!("admin-{}", &id[..8]);
-    let admin_pass = "integration-admin-password";
+    let (mut service, admin_cookie) = admin_service_and_cookie().await;
 
-    env::set_var("DEFAULT_ADMIN_USER", &admin_user);
-    env::set_var("DEFAULT_ADMIN_PASSWORD", admin_pass);
-    let mut service = app_service().await;
-
-    let admin_cookie = login(&mut service, &admin_user, admin_pass).await;
-
-    let hostname = format!("srv-{}", &id[..8]);
+    let hostname = format!("srv-{}", unique_suffix());
     let dev_req = Request::post("http://localhost/api/devices")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::COOKIE, &admin_cookie)
@@ -544,14 +511,8 @@ async fn device_search_ilike_matches_case_insensitively() {
 #[ignore = "requires DATABASE_URL and running Postgres"]
 async fn settings_toggles_oidc_auto_import_and_network_counts_ips() {
     let _guard = ENV_LOCK.lock().await;
-    let id = Uuid::now_v7().simple().to_string();
-    let admin_user = format!("admin-{}", &id[..8]);
-    let admin_pass = "integration-admin-password";
-
-    env::set_var("DEFAULT_ADMIN_USER", &admin_user);
-    env::set_var("DEFAULT_ADMIN_PASSWORD", admin_pass);
-    let mut service = app_service().await;
-    let admin_cookie = login(&mut service, &admin_user, admin_pass).await;
+    let suffix = unique_suffix();
+    let (mut service, admin_cookie) = admin_service_and_cookie().await;
 
     // Toggle oidc_auto_import on and off
     for expected in [true, false] {
@@ -572,7 +533,7 @@ async fn settings_toggles_oidc_auto_import_and_network_counts_ips() {
     }
 
     // Create a network with DNS servers as a JSON array and assign an IP
-    let net_name = format!("net-count-{}", &id[..8]);
+    let net_name = format!("net-count-{}", suffix);
     let create_net = Request::post("http://localhost/api/networks")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::COOKIE, &admin_cookie)
@@ -647,20 +608,14 @@ async fn settings_toggles_oidc_auto_import_and_network_counts_ips() {
 #[ignore = "requires DATABASE_URL and running Postgres"]
 async fn deleting_device_preserves_linked_service() {
     let _guard = ENV_LOCK.lock().await;
-    let id = Uuid::now_v7().simple().to_string();
-    let admin_user = format!("admin-{}", &id[..8]);
-    let admin_pass = "integration-admin-password";
-
-    env::set_var("DEFAULT_ADMIN_USER", &admin_user);
-    env::set_var("DEFAULT_ADMIN_PASSWORD", admin_pass);
-    let mut service = app_service().await;
-    let admin_cookie = login(&mut service, &admin_user, admin_pass).await;
+    let suffix = unique_suffix();
+    let (mut service, admin_cookie) = admin_service_and_cookie().await;
 
     let dev_req = Request::post("http://localhost/api/devices")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::COOKIE, &admin_cookie)
         .body(Body::from(
-            json!({ "hostname": format!("node-{}", &id[..8]), "device_type": "PHYSICAL" })
+            json!({ "hostname": format!("node-{}", suffix), "device_type": "PHYSICAL" })
                 .to_string(),
         ))
         .unwrap();
@@ -672,7 +627,7 @@ async fn deleting_device_preserves_linked_service() {
         .header(header::COOKIE, &admin_cookie)
         .body(Body::from(
             json!({
-                "name": format!("svc-{}", &id[..8]),
+                "name": format!("svc-{}", suffix),
                 "base_url": "http://10.0.0.5:8080",
                 "device_id": dev_id,
                 "is_public": true
