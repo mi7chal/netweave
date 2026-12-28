@@ -1,4 +1,4 @@
-use crate::auth::{AuthUser, AUTH_SESSION_KEY};
+use crate::auth::{AuthUser, Role, AUTH_SESSION_KEY};
 use crate::AppState;
 use axum::{
     extract::{Request, State},
@@ -6,20 +6,35 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use std::str::FromStr;
 use tower_sessions::Session;
 
 /// Authentication middleware backed by server-side sessions (tower-sessions).
-/// The authenticated [`AuthUser`] is loaded from session storage and attached
-/// to request extensions for downstream handlers.
+/// The authenticated [`AuthUser`] is loaded from session storage, its `is_active`
+/// status is verified against the DB, and its role is refreshed.
 pub(super) async fn auth_middleware(
-    _: State<AppState>,
+    State(state): State<AppState>,
     session: Session,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let Ok(Some(user)) = session.get::<AuthUser>(AUTH_SESSION_KEY).await else {
+    let Ok(Some(mut user)) = session.get::<AuthUser>(AUTH_SESSION_KEY).await else {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     };
+
+    // Verify user is_active and refresh role from DB
+    match state.db.get_user_by_id(user.id).await {
+        Ok(Some(creds)) if creds.is_active => {
+            if let Ok(role) = Role::from_str(&creds.role) {
+                user.role = role;
+            }
+        }
+        _ => {
+            // User deactivated, deleted, or DB error
+            let _ = session.flush().await;
+            return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+        }
+    }
 
     request.extensions_mut().insert(user);
     next.run(request).await
@@ -28,14 +43,21 @@ pub(super) async fn auth_middleware(
 /// Additional auth middleware for pages that may or may not require authentication. When
 /// `homepage_public` setting is enabled this middleware skips authentication.
 pub(super) async fn optional_auth_middleware(
-    state: State<AppState>,
+    State(state): State<AppState>,
     session: Session,
     mut request: Request,
     next: Next,
 ) -> Response {
-    if let Ok(Some(user)) = session.get::<AuthUser>(AUTH_SESSION_KEY).await {
-        request.extensions_mut().insert(user);
-        return next.run(request).await;
+    if let Ok(Some(mut user)) = session.get::<AuthUser>(AUTH_SESSION_KEY).await {
+        if let Ok(Some(creds)) = state.db.get_user_by_id(user.id).await {
+            if creds.is_active {
+                if let Ok(role) = Role::from_str(&creds.role) {
+                    user.role = role;
+                }
+                request.extensions_mut().insert(user);
+                return next.run(request).await;
+            }
+        }
     }
 
     let homepage_public = state
@@ -51,7 +73,7 @@ pub(super) async fn optional_auth_middleware(
         return next.run(request).await;
     }
 
-    auth_middleware(state, session, request, next).await
+    (StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
 }
 
 /// Admin access check.

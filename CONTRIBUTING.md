@@ -44,9 +44,9 @@ The backend will be available at `http://localhost:8789` and the frontend dev se
 - Run `cargo clippy -- -D warnings` and fix all warnings
 - Write doc comments for public APIs
 
-### TypeScript/React (Frontend)
+### Frontend (Svelte/TypeScript)
 
-- Run `pnpm lint` before committing
+- Run `pnpm --dir web format:check` and `pnpm --dir web lint` before committing
 - Follow existing component patterns and naming conventions
 
 ## Pull Request Process
@@ -70,15 +70,13 @@ prek install
 
 Pre-commit checks (fast):
 - `cargo fmt --all --check`
-- `cd web && pnpm lint`
-- `cargo clippy --workspace --lib --bins -- -D warnings`
+- `pnpm --dir web format:check`
+- `pnpm --dir web lint`
 
 Pre-push checks (strict):
 - `cargo clippy --all-targets -- -D warnings`
 - `cargo test`
-- `cargo audit`
-- `cd web && pnpm test --run`
-- `cd web && pnpm build`
+- `pnpm --dir web test --run`
 
 ## Reporting Bugs
 

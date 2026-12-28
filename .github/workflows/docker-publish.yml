@@ -3,6 +3,7 @@ name: Docker Publish
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 env:
   IMAGE_NAME: mi7chal/netweave
@@ -25,46 +26,53 @@ jobs:
           platform=${{ matrix.platform }}
           echo "PLATFORM_PAIR=${platform//\//-}" >> $GITHUB_ENV
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Verify tag matches code version
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
           CARGO_VERSION=$(grep -E '^version = "[0-9]+\.[0-9]+\.[0-9]+"' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')
           PKG_VERSION=$(jq -r .version web/package.json)
 
-          echo "Git tag     : $TAG_VERSION"
+          if [[ "$GITHUB_REF" =~ ^refs/tags/v ]]; then
+            TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+            echo "Git tag     : $TAG_VERSION"
+          else
+            echo "No git tag in GITHUB_REF ($GITHUB_REF), reading version from Cargo.toml"
+            TAG_VERSION="$CARGO_VERSION"
+          fi
+
+          echo "Version     : $TAG_VERSION"
           echo "Cargo.toml  : $CARGO_VERSION"
           echo "package.json: $PKG_VERSION"
 
           FAILED=0
           [[ "$CARGO_VERSION" != "$TAG_VERSION" ]] && { echo "ERROR: Cargo.toml mismatch"; FAILED=1; }
           [[ "$PKG_VERSION"   != "$TAG_VERSION" ]] && { echo "ERROR: package.json mismatch"; FAILED=1; }
-          [[ "$FAILED" == "1" ]] && { echo "Versions must be synced by release-plz before publishing."; exit 1; }
+          [[ "$FAILED" == "1" ]] && { echo "Versions must be synced before publishing."; exit 1; }
           echo "✓ All versions match: $TAG_VERSION"
+          echo "TAG_VERSION=$TAG_VERSION" >> $GITHUB_ENV
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},value=${{ env.TAG_VERSION }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG_VERSION }}
             type=raw,value=latest
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Ensure release tag is immutable
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
           if docker buildx imagetools inspect "${{ env.IMAGE_NAME }}:${TAG_VERSION}" >/dev/null 2>&1; then
             echo "ERROR: Image tag $TAG_VERSION already exists on Docker Hub."
             echo "Release tags (x.x.x) are immutable and cannot be overwritten."
@@ -74,7 +82,7 @@ jobs:
 
       - name: Build and push by digest
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: ${{ matrix.platform }}
@@ -90,7 +98,7 @@ jobs:
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: digests-${{ env.PLATFORM_PAIR }}
           path: /tmp/digests/*
@@ -102,28 +110,39 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     steps:
+      - uses: actions/checkout@v7
+
+      - name: Determine version
+        run: |
+          if [[ "$GITHUB_REF" =~ ^refs/tags/v ]]; then
+            TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            TAG_VERSION=$(grep -E '^version = "[0-9]+\.[0-9]+\.[0-9]+"' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')
+          fi
+          echo "TAG_VERSION=$TAG_VERSION" >> $GITHUB_ENV
+
       - name: Download digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: digests-*
           path: /tmp/digests
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{version}},value=${{ env.TAG_VERSION }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG_VERSION }}
             type=raw,value=latest
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -136,4 +155,4 @@ jobs:
 
       - name: Inspect image
         run: |
-          docker buildx imagetools inspect "${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}"
+          docker buildx imagetools inspect "${{ env.IMAGE_NAME }}:${TAG_VERSION}"

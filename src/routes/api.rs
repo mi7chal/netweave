@@ -14,17 +14,15 @@ fn viewer_routes() -> Router<AppState> {
         .route("/services/:id", get(handlers::get_service))
 }
 
-fn admin_service_routes() -> Router<AppState> {
+fn admin_routes() -> Router<AppState> {
     Router::new()
+        // Services
         .route("/services", post(handlers::create_service))
         .route(
             "/services/:id",
             put(handlers::update_service).delete(handlers::delete_service),
         )
-}
-
-fn admin_device_routes() -> Router<AppState> {
-    Router::new()
+        // Devices & Interfaces & IPs
         .route(
             "/devices",
             get(handlers::list_devices).post(handlers::create_device),
@@ -40,16 +38,15 @@ fn admin_device_routes() -> Router<AppState> {
             "/devices/:device_id/interfaces/:interface_id",
             delete(handlers::delete_interface).put(handlers::update_interface),
         )
-        .route("/devices/:id/ips", get(handlers::list_device_ips))
-        .route("/devices/:id/ips", post(handlers::assign_ip))
+        .route(
+            "/devices/:id/ips",
+            get(handlers::list_device_ips).post(handlers::assign_ip),
+        )
         .route(
             "/devices/:device_id/ips/:ip_id",
             delete(handlers::delete_ip_assignment).put(handlers::update_ip),
         )
-}
-
-fn admin_network_routes() -> Router<AppState> {
-    Router::new()
+        // Networks
         .route(
             "/networks",
             get(handlers::list_networks).post(handlers::create_network),
@@ -64,10 +61,7 @@ fn admin_network_routes() -> Router<AppState> {
             "/networks/:id/ips",
             get(handlers::list_network_ips).post(handlers::create_network_ip),
         )
-}
-
-fn admin_integration_routes() -> Router<AppState> {
-    Router::new()
+        // Integrations
         .route(
             "/integrations",
             get(handlers::integrations::list_integrations)
@@ -81,17 +75,12 @@ fn admin_integration_routes() -> Router<AppState> {
             "/integrations/:id",
             delete(handlers::integrations::delete_integration),
         )
-}
-
-fn admin_settings_routes() -> Router<AppState> {
-    Router::new().route(
-        "/settings",
-        get(handlers::settings::get_settings).put(handlers::settings::update_settings),
-    )
-}
-
-fn admin_user_routes() -> Router<AppState> {
-    Router::new()
+        // Settings
+        .route(
+            "/settings",
+            get(handlers::settings::get_settings).put(handlers::settings::update_settings),
+        )
+        // Users
         .route(
             "/users",
             get(handlers::list_users).post(handlers::create_user),
@@ -102,16 +91,6 @@ fn admin_user_routes() -> Router<AppState> {
                 .put(handlers::update_user)
                 .delete(handlers::delete_user),
         )
-}
-
-fn admin_routes() -> Router<AppState> {
-    Router::new()
-        .merge(admin_service_routes())
-        .merge(admin_device_routes())
-        .merge(admin_network_routes())
-        .merge(admin_integration_routes())
-        .merge(admin_settings_routes())
-        .merge(admin_user_routes())
         .route_layer(middleware::from_fn(require_admin))
 }
 
@@ -132,8 +111,10 @@ pub(super) fn auth_protected_api_routes(state: AppState) -> Router<AppState> {
 }
 
 pub(super) fn public_api_routes() -> Router<AppState> {
-    Router::new().route(
-        "/settings/public",
-        get(handlers::settings::get_public_settings),
-    )
+    Router::new()
+        .route(
+            "/settings/public",
+            get(handlers::settings::get_public_settings),
+        )
+        .route("/events", get(handlers::events::sse_events_handler))
 }

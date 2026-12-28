@@ -1,12 +1,44 @@
-# ============================================
-# NetWeave — Development Dependencies
-# ============================================
-# Usage: docker compose -f compose.dev.yaml up -d
+# NetWeave Development Environment
 #
-# Starts PostgreSQL and pgweb for local development.
-# Run the backend (cargo run) and frontend (pnpm dev) on the host.
+# Usage:
+#   1. Start dependencies only (PostgreSQL + pgweb) for local host development:
+#      docker compose -f compose.dev.yaml up -d
+#
+#   2. Start full development environment (app with live reload + db + pgweb):
+#      docker compose -f compose.dev.yaml --profile dev-app up -d
+#
+# For configuration use `.env` file.
 
 services:
+  app:
+    container_name: netweave_dev_app
+    profiles:
+      - dev-app
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    environment:
+      DATABASE_URL: postgres://${DATABASE_USER:-netweave}:${DATABASE_PASSWORD:-securepassword}@db:5432/${DATABASE_NAME:-netweave_db}?sslmode=disable
+      SERVER_PORT: ${SERVER_PORT:-8789}
+      WEB_PORT: ${WEB_PORT:-5173}
+      NETWEAVE_ENV: ${NETWEAVE_ENV:-dev}
+      RUST_LOG: ${RUST_LOG:-info}
+      DEFAULT_ADMIN_USER: ${DEFAULT_ADMIN_USER:-admin}
+      DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD:-adminpassword}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-dev}
+      SESSION_SECRET: ${SESSION_SECRET:-dev-session-secret-must-be-long-enough-32-chars}
+    ports:
+      - "8789:8789"
+      - "5173:5173"
+    volumes:
+      - ./src:/app/src
+      - ./web:/app/web
+      - /app/web/node_modules
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
   db:
     image: postgres:16-alpine
     container_name: netweave_db
@@ -17,9 +49,13 @@ services:
     ports:
       - "${DATABASE_PORT:-5432}:5432"
     volumes:
-      - ./db_data:/var/lib/postgresql/data
+      - netweave_dev_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USER:-netweave} -d ${DATABASE_NAME:-netweave_db}"]
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${DATABASE_USER:-netweave} -d ${DATABASE_NAME:-netweave_db}",
+        ]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -36,3 +72,6 @@ services:
       db:
         condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  netweave_dev_data:

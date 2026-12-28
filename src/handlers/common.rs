@@ -1,7 +1,6 @@
 use crate::models::DashboardService;
-use crate::{AppState, ServiceStatus};
-
 pub use crate::models::ServiceWithStatus;
+use crate::AppState;
 use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -10,12 +9,14 @@ use axum::{
 use serde::Serialize;
 use std::net::IpAddr;
 use std::str::FromStr;
+use uuid::Uuid;
 
 #[derive(Serialize)]
 pub struct ErrorResponse {
     pub error: String,
 }
 
+#[derive(Debug)]
 pub enum AppError {
     Internal(anyhow::Error),
     BadRequest(String),
@@ -49,9 +50,29 @@ impl IntoResponse for AppError {
     }
 }
 
+pub fn map_sqlx_error(err: sqlx::Error) -> AppError {
+    if let sqlx::Error::Database(db_err) = &err {
+        return match db_err.code().as_deref() {
+            Some("23505") => AppError::Conflict("Resource already exists".into()),
+            Some("23503") => AppError::Conflict(
+                "Resource is referenced by other records or references a missing record".into(),
+            ),
+            Some("23514") | Some("22P02") | Some("P0001") => {
+                AppError::BadRequest(db_err.message().to_string())
+            }
+            _ => AppError::Internal(err.into()),
+        };
+    }
+    AppError::Internal(err.into())
+}
+
 impl<E: Into<anyhow::Error>> From<E> for AppError {
     fn from(err: E) -> Self {
-        AppError::Internal(err.into())
+        let anyhow_err = err.into();
+        match anyhow_err.downcast::<sqlx::Error>() {
+            Ok(sqlx_err) => map_sqlx_error(sqlx_err),
+            Err(other) => AppError::Internal(other),
+        }
     }
 }
 
@@ -62,33 +83,71 @@ pub fn parse_ip_addr(value: &str) -> AppResult<IpAddr> {
 }
 
 pub fn parse_ip_status_or_default(value: Option<&str>) -> crate::models::IpStatus {
-    value
-        .and_then(|s| crate::models::IpStatus::from_str(s).ok())
-        .unwrap_or(crate::models::IpStatus::Active)
+    crate::models::IpStatus::parse_or_default(value)
 }
 
 pub async fn enrich_services_with_status(
     state: &AppState,
     services: Vec<DashboardService>,
 ) -> Vec<ServiceWithStatus> {
-    let statuses = state.service_statuses.read().await;
+    if services.is_empty() {
+        return Vec::new();
+    }
+
+    let service_ids: Vec<Uuid> = services.iter().map(|s| s.id).collect();
+    let (mut history_map, stats_map) = state
+        .db
+        .get_services_health_history_and_stats(&service_ids)
+        .await
+        .unwrap_or_default();
+
     services
         .into_iter()
         .map(|s| {
-            let status = statuses
-                .get(&s.id)
-                .cloned()
-                .unwrap_or(ServiceStatus::Unknown);
-            let uptime_percentage = if s.total_checks > 0 {
-                (s.successful_checks as f64 / s.total_checks as f64) * 100.0
+            let history = history_map.remove(&s.id).unwrap_or_default();
+            // Derive current status directly from most recent history check
+            let status = history
+                .last()
+                .map(|h| h.status.clone())
+                .unwrap_or_else(|| "UNKNOWN".to_string());
+
+            // Derive 7-day uptime % directly from service_health_checks
+            let uptime_percentage = if let Some(&(total, up)) = stats_map.get(&s.id) {
+                if total > 0 {
+                    (up as f64 / total as f64) * 100.0
+                } else {
+                    100.0
+                }
             } else {
                 100.0
             };
+
             ServiceWithStatus {
                 service: s,
-                status: format!("{:?}", status).to_uppercase(),
+                status,
                 uptime_percentage,
+                history,
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_error_maps_status_codes_and_json() {
+        let bad = AppError::BadRequest("bad input".into()).into_response();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        let conflict = AppError::Conflict("already exists".into()).into_response();
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+
+        let not_found = AppError::NotFound("missing".into()).into_response();
+        assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+
+        let unauth = AppError::Unauthorized("no auth".into()).into_response();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    }
 }

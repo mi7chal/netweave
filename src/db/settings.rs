@@ -1,37 +1,32 @@
 use super::Db;
-use crate::entities::settings;
-use sea_orm::*;
 use std::collections::HashMap;
 
 impl Db {
     pub async fn get_settings(&self) -> Result<HashMap<String, String>, anyhow::Error> {
-        let rows = settings::Entity::find().all(&self.conn).await?;
-        Ok(rows.into_iter().map(|r| (r.key, r.value)).collect())
+        let records: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM app_settings")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(records.into_iter().collect())
     }
 
     pub async fn get_setting(&self, key: &str) -> Result<Option<String>, anyhow::Error> {
-        let row = settings::Entity::find()
-            .filter(settings::Column::Key.eq(key))
-            .one(&self.conn)
-            .await?;
-        Ok(row.map(|r| r.value))
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT value FROM app_settings WHERE key = $1")
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(v,)| v))
     }
 
     pub async fn set_setting(&self, key: &str, value: &str) -> Result<(), anyhow::Error> {
-        let model = settings::ActiveModel {
-            key: Set(key.to_string()),
-            value: Set(value.to_string()),
-            updated_at: Set(chrono::Utc::now().into()),
-        };
-        settings::Entity::insert(model)
-            .on_conflict(
-                sea_query::OnConflict::column(settings::Column::Key)
-                    .update_column(settings::Column::Value)
-                    .update_column(settings::Column::UpdatedAt)
-                    .to_owned(),
-            )
-            .exec(&self.conn)
-            .await?;
+        sqlx::query(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, NOW()) \
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 }

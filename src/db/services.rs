@@ -1,44 +1,44 @@
 use super::Db;
-use crate::entities::devices;
-use crate::entities::services;
 use crate::models::{CreateServicePayload, DashboardService, Service};
-use sea_orm::*;
 use uuid::Uuid;
 
 impl Db {
     pub async fn list_dashboard_services(&self) -> Result<Vec<DashboardService>, anyhow::Error> {
-        // Query services with device info
-        let services_models = services::Entity::find()
-            .find_also_related(devices::Entity)
-            .order_by_asc(services::Column::Name)
-            .all(&self.conn)
-            .await?;
+        let rows = sqlx::query_as::<_, DashboardService>(
+            r#"
+            SELECT
+                s.id,
+                s.name,
+                s.base_url,
+                s.health_endpoint,
+                COALESCE(s.is_public, false) AS is_public,
+                COALESCE(s.total_checks, 0) AS total_checks,
+                COALESCE(s.successful_checks, 0) AS successful_checks,
+                COALESCE(d.hostname, '') AS device_hostname,
+                s.device_id,
+                s.icon_url
+            FROM services s
+            LEFT JOIN devices d ON s.device_id = d.id
+            ORDER BY s.name ASC
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
 
-        let dashboard_services = services_models
-            .into_iter()
-            .map(|(service, device)| DashboardService {
-                id: service.id,
-                name: service.name,
-                base_url: service.base_url,
-                health_endpoint: service.health_endpoint,
-                is_public: service.is_public.unwrap_or(false),
-                total_checks: service.total_checks.unwrap_or(0),
-                successful_checks: service.successful_checks.unwrap_or(0),
-                device_hostname: device
-                    .as_ref()
-                    .map(|d| d.hostname.clone())
-                    .unwrap_or_default(),
-                device_id: device.map(|d| d.id),
-                icon_url: service.icon_url,
-            })
-            .collect();
-
-        Ok(dashboard_services)
+        Ok(rows)
     }
 
     pub async fn get_service(&self, id: Uuid) -> Result<Option<Service>, anyhow::Error> {
-        let row = services::Entity::find_by_id(id).one(&self.conn).await?;
-        Ok(row.map(Service::from))
+        let row = sqlx::query_as::<_, Service>(
+            "SELECT id, device_id, name, base_url, health_endpoint, monitor_interval_seconds, \
+             total_checks, successful_checks, is_public, icon_url \
+             FROM services WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row)
     }
 
     pub async fn create_service(
@@ -46,18 +46,20 @@ impl Db {
         params: CreateServicePayload,
     ) -> Result<Uuid, anyhow::Error> {
         let new_id = Uuid::now_v7();
-        let service = services::ActiveModel {
-            id: Set(new_id),
-            name: Set(params.name),
-            base_url: Set(params.base_url),
-            health_endpoint: Set(params.health_endpoint),
-            device_id: Set(params.device_id),
-            is_public: Set(Some(params.is_public)),
-            icon_url: Set(params.icon_url),
-            ..Default::default()
-        };
+        sqlx::query(
+            "INSERT INTO services (id, name, base_url, health_endpoint, device_id, is_public, icon_url) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(new_id)
+        .bind(params.name)
+        .bind(params.base_url)
+        .bind(params.health_endpoint)
+        .bind(params.device_id)
+        .bind(params.is_public)
+        .bind(params.icon_url)
+        .execute(&self.pool)
+        .await?;
 
-        service.insert(&self.conn).await?;
         Ok(new_id)
     }
 
@@ -66,25 +68,138 @@ impl Db {
         id: Uuid,
         params: CreateServicePayload,
     ) -> Result<bool, anyhow::Error> {
-        let mut service: services::ActiveModel =
-            match services::Entity::find_by_id(id).one(&self.conn).await? {
-                Some(s) => s.into(),
-                None => return Ok(false),
-            };
+        let res = sqlx::query(
+            "UPDATE services SET name = $1, base_url = $2, health_endpoint = $3, \
+             device_id = $4, is_public = $5, icon_url = $6 WHERE id = $7",
+        )
+        .bind(params.name)
+        .bind(params.base_url)
+        .bind(params.health_endpoint)
+        .bind(params.device_id)
+        .bind(params.is_public)
+        .bind(params.icon_url)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
 
-        service.name = Set(params.name);
-        service.base_url = Set(params.base_url);
-        service.health_endpoint = Set(params.health_endpoint);
-        service.device_id = Set(params.device_id);
-        service.is_public = Set(Some(params.is_public));
-        service.icon_url = Set(params.icon_url);
-
-        service.update(&self.conn).await?;
-        Ok(true)
+        Ok(res.rows_affected() > 0)
     }
 
     pub async fn delete_service(&self, id: Uuid) -> Result<bool, anyhow::Error> {
-        let res = services::Entity::delete_by_id(id).exec(&self.conn).await?;
-        Ok(res.rows_affected > 0)
+        let res = sqlx::query("DELETE FROM services WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn record_health_check(
+        &self,
+        service_id: Uuid,
+        status: &str,
+    ) -> Result<(), anyhow::Error> {
+        let check_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO service_health_checks (id, service_id, status, timestamp) \
+             VALUES ($1, $2, $3, NOW())",
+        )
+        .bind(check_id)
+        .bind(service_id)
+        .bind(status)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn prune_health_checks(&self, days: u32) -> Result<u64, anyhow::Error> {
+        let sql = format!(
+            "DELETE FROM service_health_checks WHERE timestamp < NOW() - INTERVAL '{} days'",
+            days
+        );
+        let res = sqlx::query(&sql).execute(&self.pool).await?;
+        Ok(res.rows_affected())
+    }
+
+    pub async fn get_services_health_history_and_stats(
+        &self,
+        service_ids: &[Uuid],
+    ) -> Result<
+        (
+            std::collections::HashMap<Uuid, Vec<crate::models::ServiceCheckHistory>>,
+            std::collections::HashMap<Uuid, (i64, i64)>,
+        ),
+        anyhow::Error,
+    > {
+        if service_ids.is_empty() {
+            return Ok((
+                std::collections::HashMap::new(),
+                std::collections::HashMap::new(),
+            ));
+        }
+
+        #[derive(sqlx::FromRow)]
+        struct HistoryRow {
+            service_id: Uuid,
+            timestamp: chrono::DateTime<chrono::Utc>,
+            status: String,
+        }
+
+        let history_rows = sqlx::query_as::<_, HistoryRow>(
+            r#"
+            SELECT service_id, timestamp, status FROM (
+                SELECT service_id, timestamp, status,
+                       ROW_NUMBER() OVER (PARTITION BY service_id ORDER BY timestamp DESC) as rn
+                FROM service_health_checks
+                WHERE service_id = ANY($1)
+            ) sub WHERE rn <= 60
+            ORDER BY timestamp ASC
+            "#,
+        )
+        .bind(service_ids)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut history_map: std::collections::HashMap<
+            Uuid,
+            Vec<crate::models::ServiceCheckHistory>,
+        > = std::collections::HashMap::new();
+        for row in history_rows {
+            history_map.entry(row.service_id).or_default().push(
+                crate::models::ServiceCheckHistory {
+                    timestamp: row.timestamp,
+                    status: row.status,
+                },
+            );
+        }
+
+        #[derive(sqlx::FromRow)]
+        struct StatsRow {
+            service_id: Uuid,
+            total_checks: i64,
+            up_checks: i64,
+        }
+
+        let stats_rows = sqlx::query_as::<_, StatsRow>(
+            r#"
+            SELECT
+                service_id,
+                COUNT(*) AS total_checks,
+                COUNT(*) FILTER (WHERE status = 'UP') AS up_checks
+            FROM service_health_checks
+            WHERE service_id = ANY($1) AND timestamp >= NOW() - INTERVAL '7 days'
+            GROUP BY service_id
+            "#,
+        )
+        .bind(service_ids)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut stats_map: std::collections::HashMap<Uuid, (i64, i64)> =
+            std::collections::HashMap::new();
+        for row in stats_rows {
+            stats_map.insert(row.service_id, (row.total_checks, row.up_checks));
+        }
+
+        Ok((history_map, stats_map))
     }
 }

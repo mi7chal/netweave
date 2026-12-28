@@ -1,7 +1,5 @@
 use super::create_provider;
-use crate::entities::integrations;
 use crate::AppState;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 #[derive(Debug, Clone, Copy)]
 enum LeaseAction {
@@ -16,11 +14,7 @@ async fn trigger_static_lease_action(
     ip: &str,
     hostname: &str,
 ) {
-    let active_integrations = match integrations::Entity::find()
-        .filter(integrations::Column::Status.eq("ACTIVE"))
-        .all(&state.db.conn)
-        .await
-    {
+    let active_integrations = match state.db.list_active_integrations().await {
         Ok(list) => list,
         Err(error) => {
             tracing::error!("Failed to query active integrations: {}", error);

@@ -1,3 +1,4 @@
+use crate::handlers::common::{AppError, AppResult};
 use crate::validation;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -13,8 +14,6 @@ pub struct CreateDevicePayload {
     #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
     pub ip_address: Option<String>,
     #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
-    pub owner: Option<String>,
-    #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
     pub os_info: Option<String>,
     #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
     pub cpu_cores: Option<i16>,
@@ -22,6 +21,14 @@ pub struct CreateDevicePayload {
     pub ram_gb: Option<f32>,
     #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
     pub storage_gb: Option<f32>,
+}
+
+impl CreateDevicePayload {
+    pub fn validate(&self) -> AppResult<()> {
+        validation::validate_hostname(&self.hostname)
+            .map_err(|e| AppError::BadRequest(e.to_string()))?;
+        Ok(())
+    }
 }
 
 pub type UpdateDevicePayload = CreateDevicePayload;
@@ -34,10 +41,66 @@ pub struct CreateNetworkPayload {
     pub vlan_id: Option<i32>,
     #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
     pub gateway: Option<String>,
-    #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
-    pub dns_servers: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "validation::deserialize_optional_string_list"
+    )]
+    pub dns_servers: Option<Vec<String>>,
     #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
     pub description: Option<String>,
+}
+
+impl CreateNetworkPayload {
+    pub fn validate(&self) -> AppResult<()> {
+        validation::validate_name(&self.name, "Network name", 50)
+            .map_err(|e| AppError::BadRequest(e.to_string()))?;
+        validation::validate_cidr(&self.cidr).map_err(|e| AppError::BadRequest(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn to_params(&self) -> AppResult<crate::db::CreateNetworkParams> {
+        self.validate()?;
+        let cidr = self
+            .cidr
+            .parse::<ipnetwork::IpNetwork>()
+            .map_err(|_| AppError::BadRequest("Invalid CIDR notation".into()))?;
+
+        let gateway = match self.gateway.as_deref() {
+            Some(g) => Some(
+                g.trim()
+                    .parse::<std::net::IpAddr>()
+                    .map_err(|_| AppError::BadRequest(format!("Invalid gateway IP: {}", g)))?,
+            ),
+            None => None,
+        };
+
+        let dns_servers = match self.dns_servers.as_ref() {
+            Some(list) => {
+                let mut parsed = Vec::with_capacity(list.len());
+                for raw in list {
+                    let ip = raw.trim().parse::<std::net::IpAddr>().map_err(|_| {
+                        AppError::BadRequest(format!("Invalid DNS server IP: {}", raw))
+                    })?;
+                    parsed.push(ip);
+                }
+                if parsed.is_empty() {
+                    None
+                } else {
+                    Some(parsed)
+                }
+            }
+            None => None,
+        };
+
+        Ok(crate::db::CreateNetworkParams {
+            name: self.name.clone(),
+            cidr,
+            vlan_id: self.vlan_id,
+            gateway,
+            dns_servers,
+            description: self.description.clone(),
+        })
+    }
 }
 
 pub type UpdateNetworkPayload = CreateNetworkPayload;
@@ -54,6 +117,16 @@ pub struct CreateServicePayload {
     pub is_public: bool,
     #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
     pub icon_url: Option<String>,
+}
+
+impl CreateServicePayload {
+    pub fn validate(&self) -> AppResult<()> {
+        validation::validate_name(&self.name, "Service name", 100)
+            .map_err(|e| AppError::BadRequest(e.to_string()))?;
+        validation::validate_url(&self.base_url)
+            .map_err(|e| AppError::BadRequest(e.to_string()))?;
+        Ok(())
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -76,7 +149,10 @@ pub struct UpdateUserPayload {
 
 #[derive(Deserialize, Serialize, Clone)]
 pub struct AssignIpPayload {
+    #[serde(default)]
     pub network_id: Uuid,
+    #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
+    pub interface_id: Option<Uuid>,
     pub ip_address: String,
     #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
     pub mac_address: Option<String>,
@@ -90,14 +166,14 @@ pub struct AssignIpPayload {
 pub struct UpdateIpPayload {
     #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
     pub ip_address: Option<String>,
-    #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
+    #[serde(default)]
     pub mac_address: Option<String>,
     #[serde(default)]
     pub is_static: Option<bool>,
     // allow parsing via custom option wrapper for checkbox
     #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
     pub status: Option<String>,
-    #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
+    #[serde(default)]
     pub description: Option<String>,
 }
 
@@ -114,12 +190,25 @@ pub struct CreateNetworkIpPayload {
     pub description: Option<String>,
 }
 
+fn default_interface_type() -> String {
+    "ethernet".to_string()
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct CreateInterfacePayload {
     pub name: String,
-    #[serde(deserialize_with = "validation::deserialize_optional_string")]
+    #[serde(default, deserialize_with = "validation::deserialize_optional_string")]
     pub mac_address: Option<String>,
+    #[serde(default = "default_interface_type")]
     pub interface_type: String,
+}
+
+impl CreateInterfacePayload {
+    pub fn validate(&self) -> AppResult<()> {
+        validation::validate_name(&self.name, "Interface name", 50)
+            .map_err(|e| AppError::BadRequest(e.to_string()))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -194,5 +283,45 @@ mod tests {
         assert_eq!(payload.name, "eth0");
         assert!(payload.mac_address.is_none());
         assert_eq!(payload.interface_type, "PHYSICAL");
+    }
+
+    #[test]
+    fn create_network_payload_dns_servers_array_and_csv() {
+        let arr_json =
+            r#"{"name":"LAN","cidr":"10.0.0.0/24","dns_servers":["1.1.1.1"," 8.8.8.8 ",""]}"#;
+        let arr_payload: CreateNetworkPayload = serde_json::from_str(arr_json).unwrap();
+        let arr_params = arr_payload.to_params().unwrap();
+        assert_eq!(arr_params.dns_servers.unwrap().len(), 2);
+
+        let csv_json = r#"{"name":"LAN","cidr":"10.0.0.0/24","dns_servers":"1.1.1.1, 9.9.9.9"}"#;
+        let csv_payload: CreateNetworkPayload = serde_json::from_str(csv_json).unwrap();
+        let csv_params = csv_payload.to_params().unwrap();
+        assert_eq!(csv_params.dns_servers.unwrap().len(), 2);
+
+        let empty_json = r#"{"name":"LAN","cidr":"10.0.0.0/24","dns_servers":""}"#;
+        let empty_payload: CreateNetworkPayload = serde_json::from_str(empty_json).unwrap();
+        assert!(empty_payload.to_params().unwrap().dns_servers.is_none());
+    }
+
+    #[test]
+    fn create_network_payload_rejects_invalid_gateway_or_dns() {
+        let bad_gw = r#"{"name":"LAN","cidr":"10.0.0.0/24","gateway":"not-an-ip"}"#;
+        let payload: CreateNetworkPayload = serde_json::from_str(bad_gw).unwrap();
+        assert!(matches!(payload.to_params(), Err(AppError::BadRequest(_))));
+
+        let bad_dns = r#"{"name":"LAN","cidr":"10.0.0.0/24","dns_servers":["1.1.1.1","bad-ip"]}"#;
+        let payload: CreateNetworkPayload = serde_json::from_str(bad_dns).unwrap();
+        assert!(matches!(payload.to_params(), Err(AppError::BadRequest(_))));
+    }
+
+    #[test]
+    fn assign_ip_payload_parses_interface_id() {
+        let id = Uuid::now_v7();
+        let json = format!(
+            r#"{{"ip_address":"10.0.0.10","is_static":true,"interface_id":"{}"}}"#,
+            id
+        );
+        let payload: AssignIpPayload = serde_json::from_str(&json).unwrap();
+        assert_eq!(payload.interface_id, Some(id));
     }
 }

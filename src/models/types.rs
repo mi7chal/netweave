@@ -1,90 +1,51 @@
-use sea_orm::sea_query::{ArrayType, ColumnType, Nullable, ValueType, ValueTypeErr};
-use sea_orm::{DbErr, DeriveActiveEnum, EnumIter, TryGetError, Value};
 use serde::{Deserialize, Serialize};
-use std::fmt;
 use std::str::FromStr;
+use strum::{Display, EnumString, IntoStaticStr};
 
-/// SeaORM-compatible wrapper for PostgreSQL native `MACADDR` columns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MacAddress(pub mac_address::MacAddress);
-
-impl fmt::Display for MacAddress {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl From<MacAddress> for Value {
-    fn from(val: MacAddress) -> Self {
-        Value::String(Some(Box::new(val.0.to_string())))
-    }
-}
-
-impl sea_orm::TryGetable for MacAddress {
-    fn try_get_by<I: sea_orm::ColIdx>(
-        res: &sea_orm::QueryResult,
-        index: I,
-    ) -> Result<Self, TryGetError> {
-        let val: Option<String> = res.try_get_by(index)?;
-        match val {
-            Some(v) => mac_address::MacAddress::from_str(&v)
-                .map(MacAddress)
-                .map_err(|e| TryGetError::DbErr(DbErr::Type(format!("Invalid MAC: {e}")))),
-            None => Err(TryGetError::Null("mac_address".to_string())),
-        }
-    }
-}
-
-impl ValueType for MacAddress {
-    fn try_from(v: Value) -> Result<Self, ValueTypeErr> {
-        match v {
-            Value::String(Some(s)) => mac_address::MacAddress::from_str(&s)
-                .map(MacAddress)
-                .map_err(|_| ValueTypeErr),
-            _ => Err(ValueTypeErr),
-        }
-    }
-
-    fn type_name() -> String {
-        "MacAddress".to_owned()
-    }
-    fn array_type() -> ArrayType {
-        ArrayType::String
-    }
-    fn column_type() -> ColumnType {
-        ColumnType::custom("macaddr")
-    }
-}
-
-impl Nullable for MacAddress {
-    fn null() -> Value {
-        Value::String(None)
-    }
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    Display,
+    IntoStaticStr,
+)]
+#[sqlx(type_name = "varchar", rename_all = "SCREAMING_SNAKE_CASE")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DeviceType {
+    #[strum(serialize = "PHYSICAL", to_string = "Physical")]
     Physical,
+    #[strum(serialize = "VM", to_string = "Vm")]
     Vm,
+    #[strum(serialize = "LXC", to_string = "Lxc")]
     Lxc,
+    #[strum(serialize = "CONTAINER", to_string = "Container")]
     Container,
+    #[strum(serialize = "SWITCH", to_string = "Switch")]
     Switch,
+    #[strum(serialize = "AP", to_string = "Ap")]
     Ap,
+    #[strum(serialize = "ROUTER", to_string = "Router")]
     Router,
     #[default]
+    #[strum(serialize = "OTHER", to_string = "Other")]
     Other,
 }
 
-impl fmt::Display for DeviceType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}", self)
+impl DeviceType {
+    pub fn as_str(&self) -> &'static str {
+        (*self).into()
     }
 }
 
 impl From<&str> for DeviceType {
     fn from(s: &str) -> Self {
-        match s {
+        match s.to_ascii_uppercase().as_str() {
             "PHYSICAL" => Self::Physical,
             "VM" => Self::Vm,
             "LXC" => Self::Lxc,
@@ -98,45 +59,51 @@ impl From<&str> for DeviceType {
     }
 }
 
-#[derive(
-    Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, EnumIter, DeriveActiveEnum,
-)]
-#[sea_orm(
-    rs_type = "String",
-    db_type = "Text",
-    rename_all = "SCREAMING_SNAKE_CASE"
-)]
-pub enum IpStatus {
-    #[sea_orm(string_value = "ACTIVE")]
-    #[default]
-    Active,
-    #[sea_orm(string_value = "RESERVED")]
-    Reserved,
-    #[sea_orm(string_value = "DHCP")]
-    Dhcp,
-    #[sea_orm(string_value = "DEPRECATED")]
-    Deprecated,
-    #[sea_orm(string_value = "FREE")]
-    Free,
-}
-
-impl fmt::Display for IpStatus {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}", self)
+impl FromStr for DeviceType {
+    type Err = std::convert::Infallible;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self::from(s))
     }
 }
 
-impl FromStr for IpStatus {
-    type Err = ();
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "ACTIVE" => Ok(Self::Active),
-            "RESERVED" => Ok(Self::Reserved),
-            "DHCP" => Ok(Self::Dhcp),
-            "DEPRECATED" => Ok(Self::Deprecated),
-            "FREE" => Ok(Self::Free),
-            _ => Err(()),
-        }
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    Display,
+    EnumString,
+    IntoStaticStr,
+)]
+#[sqlx(type_name = "varchar", rename_all = "SCREAMING_SNAKE_CASE")]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(ascii_case_insensitive)]
+pub enum IpStatus {
+    #[default]
+    #[strum(serialize = "ACTIVE", to_string = "Active")]
+    Active,
+    #[strum(serialize = "RESERVED", to_string = "Reserved")]
+    Reserved,
+    #[strum(serialize = "DHCP", to_string = "Dhcp")]
+    Dhcp,
+    #[strum(serialize = "DEPRECATED", to_string = "Deprecated")]
+    Deprecated,
+    #[strum(serialize = "FREE", to_string = "Free")]
+    Free,
+}
+
+impl IpStatus {
+    pub fn parse_or_default(s: Option<&str>) -> Self {
+        s.and_then(|val| val.parse().ok()).unwrap_or_default()
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        (*self).into()
     }
 }
 
@@ -213,24 +180,5 @@ mod tests {
             let parsed: IpStatus = serde_json::from_str(&json).unwrap();
             assert_eq!(status, parsed);
         }
-    }
-
-    #[test]
-    fn mac_address_display() {
-        let mac = MacAddress(mac_address::MacAddress::new([
-            0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF,
-        ]));
-        let s = mac.to_string().to_uppercase();
-        assert!(s.contains("AA"));
-    }
-
-    #[test]
-    fn mac_address_serde_roundtrip() {
-        let mac = MacAddress(mac_address::MacAddress::new([
-            0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
-        ]));
-        let json = serde_json::to_string(&mac).unwrap();
-        let parsed: MacAddress = serde_json::from_str(&json).unwrap();
-        assert_eq!(mac, parsed);
     }
 }

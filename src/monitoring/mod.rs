@@ -1,67 +1,88 @@
 use crate::AppState;
-use crate::ServiceStatus;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceStatus {
+    Up,
+    Down,
+}
+use futures::stream::{self, StreamExt};
 use std::time::Duration;
 use tokio::time::sleep;
 
 const REQUEST_TIMEOUT_SECS: u64 = 10;
 const RETRY_ATTEMPTS: usize = 3;
 const RETRY_DELAY_SECS: u64 = 5;
+const PRUNE_EVERY_CYCLES: u64 = 60;
 
 pub async fn start_monitoring(state: AppState) {
     tracing::info!("Starting service monitoring background task...");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .danger_accept_invalid_certs(state.config.monitor_allow_self_signed)
         .build()
         .expect("Failed to build monitoring HTTP client");
 
+    let mut cycle: u64 = 0;
     loop {
         tracing::debug!("Running service health checks...");
-        if let Err(e) = check_all_services(&state, &client).await {
+        if let Err(e) =
+            check_all_services(&state, &client, cycle.is_multiple_of(PRUNE_EVERY_CYCLES)).await
+        {
             tracing::error!("Error in monitoring loop: {}", e);
         }
+        cycle = cycle.wrapping_add(1);
         sleep(Duration::from_secs(60)).await;
     }
 }
 
-async fn check_all_services(state: &AppState, client: &reqwest::Client) -> anyhow::Result<()> {
+async fn check_all_services(
+    state: &AppState,
+    client: &reqwest::Client,
+    should_prune: bool,
+) -> anyhow::Result<()> {
     let services = state.db.list_dashboard_services().await?;
 
-    // todo consider if may be executed recurently and check if db pool is not kept for too long
-    for service in services {
-        let url = if let Some(endpoint) = &service.health_endpoint {
-            format!(
-                "{}/{}",
-                service.base_url.trim_end_matches('/'),
-                endpoint.trim_start_matches('/')
-            )
-        } else {
-            service.base_url
-        };
+    // Concurrently run health checks with buffer_unordered(10)
+    stream::iter(services)
+        .map(|service| {
+            let client = client.clone();
+            let state = state.clone();
+            async move {
+                let url = if let Some(endpoint) = &service.health_endpoint {
+                    format!(
+                        "{}/{}",
+                        service.base_url.trim_end_matches('/'),
+                        endpoint.trim_start_matches('/')
+                    )
+                } else {
+                    service.base_url.clone()
+                };
 
-        let (status, is_success) = check_service_status_with_retry(client, &url).await;
+                let (status, _) = check_service_status_with_retry(&client, &url).await;
+                let status_str = match status {
+                    ServiceStatus::Up => "UP",
+                    ServiceStatus::Down => "DOWN",
+                };
 
-        state
-            .service_statuses
-            .write()
-            .await
-            .insert(service.id, status);
+                if let Err(e) = state.db.record_health_check(service.id, status_str).await {
+                    tracing::warn!("Failed to insert service health check record: {}", e);
+                }
+            }
+        })
+        .buffer_unordered(10)
+        .collect::<Vec<()>>()
+        .await;
 
-        let success_inc: i32 = if is_success { 1 } else { 0 };
-        if let Err(e) = state
-            .db
-            .conn
-            .execute(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "UPDATE services SET total_checks = COALESCE(total_checks, 0) + 1, \
-                 successful_checks = COALESCE(successful_checks, 0) + $1 WHERE id = $2::uuid",
-                [success_inc.into(), service.id.to_string().into()],
-            ))
-            .await
-        {
-            tracing::warn!("Failed to update service check counters: {}", e);
+    // Prune history older than 7 days hourly to keep DB healthy
+    if should_prune {
+        if let Err(e) = state.db.prune_health_checks(7).await {
+            tracing::warn!("Failed to prune old service health checks: {}", e);
         }
     }
+    state
+        .events_tx
+        .send("{\"type\":\"services_updated\"}".to_string())
+        .ok();
+
     Ok(())
 }
 
@@ -71,8 +92,15 @@ async fn check_service_status_with_retry(
 ) -> (ServiceStatus, bool) {
     for attempt in 1..=RETRY_ATTEMPTS {
         match client.get(url).send().await {
-            // todo what if service returns 3xx or 4xx? what would plex return?
-            Ok(response) if response.status().is_success() => return (ServiceStatus::Up, true),
+            // Treat HTTP 2xx, 3xx, 401, and 403 as UP (authenticated services responding)
+            Ok(response)
+                if response.status().is_success()
+                    || response.status() == reqwest::StatusCode::UNAUTHORIZED
+                    || response.status() == reqwest::StatusCode::FORBIDDEN
+                    || response.status().is_redirection() =>
+            {
+                return (ServiceStatus::Up, true);
+            }
             Ok(response) => {
                 if response.status().is_server_error() && attempt < RETRY_ATTEMPTS {
                     sleep(Duration::from_secs(RETRY_DELAY_SECS)).await;

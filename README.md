@@ -9,20 +9,20 @@
 [![GitHub last commit](https://img.shields.io/github/last-commit/mi7chal/netweave)](https://github.com/mi7chal/netweave)
 
 **The Lightweight, Modern IPAM & HomeLab Dashboard.**
-Built for simple and convenient network administration. NetWeave is based on Rust and React — extremely fast, fulfilling all the needs of a modern IPAM and HomeLab dashboard.
+Built for simple and convenient network administration. NetWeave is based on Rust and Svelte 5 — extremely fast, lightweight, and purpose-built for homelab IPAM and service management.
 
 ---
 
 ## Features
 
 - **Embedded Homepage**: A public homepage to display your network overview, services status and important links.
-- **Dynamic IPAM**: Comprehensive IP Address Management supproting static and dynamic leases.
+- **Dynamic IPAM**: Comprehensive IP Address Management supporting static and dynamic leases.
 - **Device Management**: Hardware tracking with MAC address mapping and IP identification.
 - **AdGuard Integration**: Native sync with AdGuard Home for managing DHCP leases and static assignments.
 - **Service Monitoring**: Real-time status and percentage uptime of your local services.
 - **Authentication**: Username/password and OIDC SSO support with role-based access control.
 - **Settings**: Configurable public homepage and application preferences.
-- **Security and Performance**: Only 50MB RAM usage, OIDC, encryption, secure cookies, and more. 
+- **Security and Performance**: Only 50MB RAM usage, OIDC, encryption, secure cookies, and more.
 
 ---
 
@@ -115,13 +115,27 @@ cd web && pnpm install && pnpm dev
 - **Frontend dev server**: `http://localhost:5173` (proxies API to backend)
 - **pgweb**: `http://localhost:8081`
 
+### Docker Compose Development Environment
+
+You can also run the entire development environment (backend with `cargo-watch`, frontend dev server with Vite live reloading, PostgreSQL, and pgweb) completely containerized:
+
+```bash
+docker compose -f compose.dev.yaml --profile dev-app up -d
+```
+
+- **Backend (live reload)**: `http://localhost:8789`
+- **Frontend dev server (Vite HMR)**: `http://localhost:5173` (proxies API to backend)
+- **pgweb**: `http://localhost:8081`
+
+Source code in `./src` and `./web` is bind-mounted into the container, so changes to backend Rust files or frontend Svelte files automatically trigger live reloads.
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contributor guide.
 
 ---
 
 ## Security
 
-For security info (and reporting vulnerabiltiies) see [SECURITY.md](SECURITY.md).
+For security info (and reporting vulnerabilities) see [SECURITY.md](SECURITY.md).
 
 ## Contributing
 

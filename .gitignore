@@ -7,6 +7,7 @@
 *.swo
 *~
 .DS_Store
+**/.DS_Store
 
 # Rust
 **/*.rs.bk
@@ -37,3 +38,7 @@ build/
 
 logs/
 logs*/
+
+.pnpm-store/
+
+.cache/

@@ -1,34 +1,31 @@
-use super::{CreateIpParams, Db};
-use crate::entities::{devices, interfaces, ip_addresses, networks};
-use crate::models::{DeviceIpView, IpStatus, NetworkIpView};
-use sea_orm::prelude::IpNetwork;
-use sea_orm::QueryOrder;
-use sea_orm::*;
+use super::{CreateIpParams, Db, UpdateIpParams};
+use crate::handlers::common::{AppError, AppResult};
+use crate::models::{DeviceIpView, IpAddress, IpStatus, NetworkIpView};
+use ipnetwork::IpNetwork;
 use uuid::Uuid;
 
 impl Db {
-    pub async fn create_ip(&self, params: CreateIpParams) -> Result<Uuid, anyhow::Error> {
-        // Resolve Interface ID: Use explicit or infer from device_id
+    pub async fn create_ip(&self, params: CreateIpParams) -> AppResult<Uuid> {
         let interface_id = if let Some(iid) = params.interface_id {
             Some(iid)
         } else if let Some(did) = params.device_id {
-            let iface = interfaces::Entity::find()
-                .select_only()
-                .column(interfaces::Column::Id)
-                .filter(interfaces::Column::DeviceId.eq(did))
-                .order_by_asc(interfaces::Column::Name)
-                .into_tuple::<Uuid>()
-                .one(&self.conn)
-                .await?;
-            iface
+            let iface: Option<(Uuid,)> = sqlx::query_as(
+                "SELECT id FROM interfaces WHERE device_id = $1 ORDER BY name ASC LIMIT 1",
+            )
+            .bind(did)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| AppError::Internal(e.into()))?;
+            iface.map(|(id,)| id)
         } else {
             None
         };
 
         let new_id = Uuid::now_v7();
-        let ip_net = super::helpers::ip_to_network(params.ip_address)?;
+        let ip_net = super::helpers::ip_to_network(params.ip_address)
+            .map_err(|e| AppError::BadRequest(e.to_string()))?;
+        let mac_str = params.mac_address.map(|m| m.to_string());
 
-        // Raw SQL for complex generic index constrained ON CONFLICT
         let sql = r#"
             INSERT INTO ip_addresses (
                 id, interface_id, network_id, ip_address, mac_address,
@@ -39,193 +36,261 @@ impl Db {
             DO UPDATE SET
                 interface_id = EXCLUDED.interface_id,
                 mac_address = COALESCE(EXCLUDED.mac_address, ip_addresses.mac_address),
+                is_static = EXCLUDED.is_static,
                 status = EXCLUDED.status,
                 description = COALESCE(EXCLUDED.description, ip_addresses.description)
-            WHERE ip_addresses.interface_id IS NULL
+            WHERE ip_addresses.interface_id IS NULL AND EXCLUDED.interface_id IS NOT NULL
+            RETURNING id
         "#;
 
-        let stmt = Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            sql,
-            vec![
-                new_id.into(),
-                interface_id.into(),
-                params.network_id.into(),
-                ip_net.into(),
-                params
-                    .mac_address
-                    .map(crate::models::types::MacAddress)
-                    .into(),
-                params.is_static.into(),
-                params.status.into_value().into(),
-                params.description.into(),
-            ],
-        );
+        let inserted_id: Option<Uuid> = sqlx::query_scalar(sql)
+            .bind(new_id)
+            .bind(interface_id)
+            .bind(params.network_id)
+            .bind(ip_net)
+            .bind(mac_str)
+            .bind(params.is_static)
+            .bind(params.status.as_str())
+            .bind(params.description)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(crate::handlers::common::map_sqlx_error)?;
 
-        self.conn.execute(stmt).await?;
-        Ok(new_id)
+        inserted_id.ok_or_else(|| AppError::Conflict("IP address is already assigned".into()))
+    }
+
+    pub async fn get_ip(&self, id: Uuid) -> Result<Option<IpAddress>, anyhow::Error> {
+        #[derive(sqlx::FromRow)]
+        struct RawIp {
+            id: Uuid,
+            network_id: Uuid,
+            interface_id: Option<Uuid>,
+            ip_address: IpNetwork,
+            mac_address: Option<mac_address::MacAddress>,
+            status: IpStatus,
+            description: Option<String>,
+            is_static: bool,
+        }
+
+        let raw = sqlx::query_as::<_, RawIp>(
+            "SELECT id, network_id, interface_id, ip_address, mac_address, status, description, is_static \
+             FROM ip_addresses WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(raw.map(|r| IpAddress {
+            id: r.id,
+            network_id: r.network_id,
+            interface_id: r.interface_id,
+            ip_address: r.ip_address.ip(),
+            mac_address: r.mac_address,
+            status: r.status,
+            description: r.description,
+            is_static: r.is_static,
+        }))
     }
 
     pub async fn list_device_ips(
         &self,
         device_id: Uuid,
     ) -> Result<Vec<DeviceIpView>, anyhow::Error> {
-        let res = ip_addresses::Entity::find()
-            .join(JoinType::InnerJoin, ip_addresses::Relation::Interface.def())
-            .join(JoinType::InnerJoin, ip_addresses::Relation::Network.def())
-            .filter(interfaces::Column::DeviceId.eq(device_id))
-            .order_by_asc(ip_addresses::Column::IpAddress)
-            .select_only()
-            .column(ip_addresses::Column::Id)
-            .column_as(interfaces::Column::DeviceId, "device_id")
-            .column_as(interfaces::Column::Name, "interface_name")
-            .column(ip_addresses::Column::IpAddress)
-            .column(ip_addresses::Column::MacAddress)
-            .column(ip_addresses::Column::IsStatic)
-            .column(ip_addresses::Column::Status)
-            .column_as(networks::Column::Name, "network_name")
-            .column(networks::Column::Cidr)
-            .into_tuple::<(
-                Uuid,
-                Uuid,
-                String,
-                IpNetwork,
-                Option<crate::models::types::MacAddress>,
-                bool,
-                IpStatus,
-                String,
-                IpNetwork,
-            )>()
-            .all(&self.conn)
-            .await?;
-
-        let mut views = Vec::new();
-        for (id, device_id, iface_name, ip_net, mac, is_static, status, net_name, net_cidr) in res {
-            views.push(DeviceIpView {
-                id,
-                device_id,
-                interface_name: iface_name,
-                ip_address: ip_net.ip(),
-                mac_address: mac.map(|m| m.0),
-                is_static: Some(is_static),
-                status: Some(status),
-                network_name: Some(net_name),
-                network_cidr: Some(net_cidr),
-            });
+        #[derive(sqlx::FromRow)]
+        struct RawDeviceIp {
+            id: Uuid,
+            device_id: Uuid,
+            interface_name: String,
+            ip_address: IpNetwork,
+            mac_address: Option<mac_address::MacAddress>,
+            is_static: bool,
+            status: IpStatus,
+            network_name: String,
+            network_cidr: IpNetwork,
         }
 
-        Ok(views)
+        let rows = sqlx::query_as::<_, RawDeviceIp>(
+            r#"
+            SELECT
+                ip.id,
+                i.device_id,
+                i.name AS interface_name,
+                ip.ip_address,
+                ip.mac_address,
+                ip.is_static,
+                ip.status,
+                n.name AS network_name,
+                n.cidr AS network_cidr
+            FROM ip_addresses ip
+            JOIN interfaces i ON ip.interface_id = i.id
+            JOIN networks n ON ip.network_id = n.id
+            WHERE i.device_id = $1
+            ORDER BY ip.ip_address ASC
+            "#,
+        )
+        .bind(device_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| DeviceIpView {
+                id: r.id,
+                device_id: r.device_id,
+                interface_name: r.interface_name,
+                ip_address: r.ip_address.ip(),
+                mac_address: r.mac_address,
+                is_static: Some(r.is_static),
+                status: Some(r.status),
+                network_name: Some(r.network_name),
+                network_cidr: Some(r.network_cidr),
+            })
+            .collect())
     }
 
     pub async fn list_network_ips(
         &self,
         network_id: Uuid,
     ) -> Result<Vec<NetworkIpView>, anyhow::Error> {
-        let res = ip_addresses::Entity::find()
-            .join(JoinType::LeftJoin, ip_addresses::Relation::Interface.def())
-            .join_rev(
-                JoinType::LeftJoin,
-                devices::Entity::belongs_to(interfaces::Entity)
-                    .from(devices::Column::Id)
-                    .to(interfaces::Column::DeviceId)
-                    .into(),
-            )
-            .filter(ip_addresses::Column::NetworkId.eq(network_id))
-            .order_by_asc(ip_addresses::Column::IpAddress)
-            .select_only()
-            .column(ip_addresses::Column::Id)
-            .column(ip_addresses::Column::IpAddress)
-            .column(ip_addresses::Column::MacAddress)
-            .column(ip_addresses::Column::Status)
-            .column(ip_addresses::Column::Description)
-            .column_as(devices::Column::Hostname, "device_hostname")
-            .column_as(interfaces::Column::Name, "interface_name")
-            .into_tuple::<(
-                Uuid,
-                IpNetwork,
-                Option<crate::models::types::MacAddress>,
-                IpStatus,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            )>()
-            .all(&self.conn)
-            .await?;
-
-        let mut views = Vec::new();
-        for (id, ip_net, mac, status, description, hostname, iface_name) in res {
-            views.push(NetworkIpView {
-                id,
-                ip_address: ip_net.ip(),
-                mac_address: mac.map(|m| m.0),
-                status,
-                description,
-                device_hostname: hostname,
-                interface_name: iface_name,
-            });
+        #[derive(sqlx::FromRow)]
+        struct RawNetworkIp {
+            id: Uuid,
+            ip_address: IpNetwork,
+            mac_address: Option<mac_address::MacAddress>,
+            status: IpStatus,
+            description: Option<String>,
+            device_id: Option<Uuid>,
+            device_hostname: Option<String>,
+            interface_name: Option<String>,
         }
-        Ok(views)
+
+        let rows = sqlx::query_as::<_, RawNetworkIp>(
+            r#"
+            SELECT
+                ip.id,
+                ip.ip_address,
+                ip.mac_address,
+                ip.status,
+                ip.description,
+                d.id AS device_id,
+                d.hostname AS device_hostname,
+                i.name AS interface_name
+            FROM ip_addresses ip
+            LEFT JOIN interfaces i ON ip.interface_id = i.id
+            LEFT JOIN devices d ON i.device_id = d.id
+            WHERE ip.network_id = $1
+            ORDER BY ip.ip_address ASC
+            "#,
+        )
+        .bind(network_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| NetworkIpView {
+                id: r.id,
+                ip_address: r.ip_address.ip(),
+                mac_address: r.mac_address,
+                status: r.status,
+                description: r.description,
+                device_id: r.device_id,
+                device_hostname: r.device_hostname,
+                interface_name: r.interface_name,
+            })
+            .collect())
     }
 
     pub async fn delete_ip(&self, id: Uuid) -> Result<bool, anyhow::Error> {
-        let res = ip_addresses::Entity::delete_by_id(id)
-            .exec(&self.conn)
+        let res = sqlx::query("DELETE FROM ip_addresses WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
             .await?;
-        Ok(res.rows_affected > 0)
+        Ok(res.rows_affected() > 0)
     }
 
-    pub async fn update_ip(
-        &self,
-        params: crate::db::UpdateIpParams,
-    ) -> Result<ip_addresses::Model, anyhow::Error> {
-        let ip = ip_addresses::Entity::find_by_id(params.ip_id)
-            .one(&self.conn)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("IP address not found"))?;
+    pub async fn update_ip(&self, params: UpdateIpParams) -> Result<IpAddress, anyhow::Error> {
+        let mut updates = Vec::new();
+        let mut param_idx = 1;
 
-        let mut active_model: ip_addresses::ActiveModel = ip.into();
-
-        if let Some(ip_addr) = params.ip_address {
-            active_model.ip_address = Set(super::helpers::ip_to_network(ip_addr)?);
+        if params.ip_address.is_some() {
+            updates.push(format!("ip_address = ${param_idx}"));
+            param_idx += 1;
         }
-
-        if let Some(is_static) = params.is_static {
-            active_model.is_static = Set(is_static);
+        if params.is_static.is_some() {
+            updates.push(format!("is_static = ${param_idx}"));
+            param_idx += 1;
         }
-
-        if let Some(status) = params.status {
-            active_model.status = Set(status);
+        if params.status.is_some() {
+            updates.push(format!("status = ${param_idx}"));
+            param_idx += 1;
         }
-
-        if let Some(desc) = params.description {
-            active_model.description = Set(desc);
-        }
-
-        let mut updated = active_model.update(&self.conn).await?;
-
-        // Process mac_address separately with raw SQL to explicitly cast as macaddr
-        if let Some(mac_opt) = params.mac_address {
-            if let Some(mac) = mac_opt {
-                let sql = "UPDATE ip_addresses SET mac_address = CAST($1 AS macaddr) WHERE id = $2";
-                let stmt = Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
-                    sql,
-                    vec![mac.to_string().into(), updated.id.into()],
-                );
-                self.conn.execute(stmt).await?;
-                updated.mac_address = Some(crate::models::types::MacAddress(mac));
+        if let Some(desc_opt) = &params.description {
+            if desc_opt.is_some() {
+                updates.push(format!("description = ${param_idx}"));
+                param_idx += 1;
             } else {
-                let sql = "UPDATE ip_addresses SET mac_address = NULL WHERE id = $1";
-                let stmt = Statement::from_sql_and_values(
-                    DatabaseBackend::Postgres,
-                    sql,
-                    vec![updated.id.into()],
-                );
-                self.conn.execute(stmt).await?;
-                updated.mac_address = None;
+                updates.push("description = NULL".to_string());
+            }
+        }
+        if let Some(mac_opt) = &params.mac_address {
+            if mac_opt.is_some() {
+                updates.push(format!("mac_address = CAST(${param_idx} AS macaddr)"));
+                param_idx += 1;
+            } else {
+                updates.push("mac_address = NULL".to_string());
             }
         }
 
-        Ok(updated)
+        if !updates.is_empty() {
+            let sql = format!(
+                "UPDATE ip_addresses SET {} WHERE id = ${param_idx}",
+                updates.join(", ")
+            );
+            let mut q = sqlx::query(&sql);
+
+            if let Some(ip) = params.ip_address {
+                let ip_net = super::helpers::ip_to_network(ip)?;
+                q = q.bind(ip_net);
+            }
+            if let Some(is_static) = params.is_static {
+                q = q.bind(is_static);
+            }
+            if let Some(status) = params.status {
+                q = q.bind(status.as_str());
+            }
+            if let Some(Some(desc)) = params.description {
+                q = q.bind(desc);
+            }
+            if let Some(Some(mac)) = params.mac_address {
+                q = q.bind(mac.to_string());
+            }
+            q = q.bind(params.ip_id);
+
+            q.execute(&self.pool).await?;
+        }
+
+        self.get_ip(params.ip_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("IP address not found"))
+    }
+
+    pub async fn check_ip_conflict(
+        &self,
+        ip: std::net::IpAddr,
+        exclude_id: Uuid,
+    ) -> Result<bool, anyhow::Error> {
+        let ip_net = super::helpers::ip_to_network(ip)?;
+        let count: Option<(i64,)> = sqlx::query_as(
+            "SELECT COUNT(*) FROM ip_addresses \
+             WHERE network_id = (SELECT id FROM networks WHERE cidr >>= $1::inet ORDER BY masklen(cidr) DESC LIMIT 1) \
+             AND ip_address = $1 AND id != $2",
+        )
+        .bind(ip_net)
+        .bind(exclude_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(count.map(|(c,)| c > 0).unwrap_or(false))
     }
 }
