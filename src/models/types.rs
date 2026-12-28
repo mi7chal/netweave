@@ -1,19 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
-use strum::{Display, EnumString, IntoStaticStr};
+use strum::{Display, EnumString};
 
 #[derive(
-    Debug,
-    Default,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    sqlx::Type,
-    Display,
-    IntoStaticStr,
+    Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, Display,
 )]
 #[sqlx(type_name = "varchar", rename_all = "SCREAMING_SNAKE_CASE")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -39,7 +29,16 @@ pub enum DeviceType {
 
 impl DeviceType {
     pub fn as_str(&self) -> &'static str {
-        (*self).into()
+        match self {
+            Self::Physical => "PHYSICAL",
+            Self::Vm => "VM",
+            Self::Lxc => "LXC",
+            Self::Container => "CONTAINER",
+            Self::Switch => "SWITCH",
+            Self::Ap => "AP",
+            Self::Router => "ROUTER",
+            Self::Other => "OTHER",
+        }
     }
 }
 
@@ -78,7 +77,6 @@ impl FromStr for DeviceType {
     sqlx::Type,
     Display,
     EnumString,
-    IntoStaticStr,
 )]
 #[sqlx(type_name = "varchar", rename_all = "SCREAMING_SNAKE_CASE")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -103,7 +101,13 @@ impl IpStatus {
     }
 
     pub fn as_str(&self) -> &'static str {
-        (*self).into()
+        match self {
+            Self::Active => "ACTIVE",
+            Self::Reserved => "RESERVED",
+            Self::Dhcp => "DHCP",
+            Self::Deprecated => "DEPRECATED",
+            Self::Free => "FREE",
+        }
     }
 }
 
@@ -148,6 +152,18 @@ mod tests {
     }
 
     #[test]
+    fn device_type_as_str_returns_screaming_snake_case() {
+        assert_eq!(DeviceType::Physical.as_str(), "PHYSICAL");
+        assert_eq!(DeviceType::Vm.as_str(), "VM");
+        assert_eq!(DeviceType::Lxc.as_str(), "LXC");
+        assert_eq!(DeviceType::Container.as_str(), "CONTAINER");
+        assert_eq!(DeviceType::Switch.as_str(), "SWITCH");
+        assert_eq!(DeviceType::Ap.as_str(), "AP");
+        assert_eq!(DeviceType::Router.as_str(), "ROUTER");
+        assert_eq!(DeviceType::Other.as_str(), "OTHER");
+    }
+
+    #[test]
     fn device_type_serde_roundtrip() {
         let dt = DeviceType::Physical;
         let json = serde_json::to_string(&dt).unwrap();
@@ -165,6 +181,15 @@ mod tests {
         assert_eq!(IpStatus::Active.to_string(), "Active");
         assert_eq!(IpStatus::Dhcp.to_string(), "Dhcp");
         assert_eq!(IpStatus::Free.to_string(), "Free");
+    }
+
+    #[test]
+    fn ip_status_as_str_returns_screaming_snake_case() {
+        assert_eq!(IpStatus::Active.as_str(), "ACTIVE");
+        assert_eq!(IpStatus::Reserved.as_str(), "RESERVED");
+        assert_eq!(IpStatus::Dhcp.as_str(), "DHCP");
+        assert_eq!(IpStatus::Deprecated.as_str(), "DEPRECATED");
+        assert_eq!(IpStatus::Free.as_str(), "FREE");
     }
 
     #[test]

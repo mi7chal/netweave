@@ -7,7 +7,7 @@ use crate::db::Db;
 use crate::handlers::common::{AppError, AppResult};
 use crate::AppState;
 use axum::{
-    extract::{ConnectInfo, State},
+    extract::{ConnectInfo, Extension, State},
     routing::get,
     Json, Router,
 };
@@ -141,12 +141,12 @@ pub struct ChangePasswordPayload {
 /// Main login handler
 pub async fn login_username_password(
     State(state): State<AppState>,
-    connect_info: Option<ConnectInfo<SocketAddr>>,
+    connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     session: Session,
     Json(payload): Json<LoginPayload>,
 ) -> AppResult<Json<AuthStatusResponse>> {
     let client_ip = connect_info
-        .map(|ConnectInfo(addr)| addr.ip())
+        .map(|Extension(ConnectInfo(addr))| addr.ip())
         .unwrap_or_else(|| std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
 
     // Rate limiter keyed by (client_ip, username)
