@@ -247,7 +247,7 @@ impl Db {
                 "UPDATE ip_addresses SET {} WHERE id = ${param_idx}",
                 updates.join(", ")
             );
-            let mut q = sqlx::query(&sql);
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
 
             if let Some(ip) = params.ip_address {
                 let ip_net = super::helpers::ip_to_network(ip)?;

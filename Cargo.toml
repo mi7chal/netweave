@@ -12,13 +12,14 @@ publish = false
 
 [dependencies]
 # Web Framework
-axum = "0.7"
+axum = "0.8"
 tokio = { version = "1", features = ["full"] }
-tower-http = { version = "0.5", features = ["fs", "cors"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }
 
 # Database
-sqlx = { version = "0.8", features = [
-    "runtime-tokio-rustls",
+sqlx = { version = "0.9", features = [
+    "runtime-tokio",
+    "tls-rustls-ring",
     "postgres",
     "uuid",
     "ipnetwork",
@@ -35,8 +36,8 @@ chrono = { version = "0.4", features = ["serde"] }
 mac_address = { version = "1.1", features = ["serde"] }
 
 # Auth
-tower-sessions = { version = "0.13", default-features = false, features = ["axum-core", "signed"] }
-tower-sessions-sqlx-store = { version = "0.14", features = ["postgres"] }
+tower-sessions = { version = "0.15", default-features = false, features = ["axum-core", "signed"] }
+tower-sessions-sqlx-store = { version = "0.16", default-features = false, features = ["postgres"] }
 openidconnect = "4.0"
 bcrypt = "0.15"
 sha2 = "0.10"
@@ -58,16 +59,13 @@ aes-gcm = "0.10"
 base64 = "0.22"
 rand = "0.8"
 hex = "0.4"
-ipnetwork = { version = "0.20", features = ["serde"] }
-strum = { version = "0.26", features = ["derive"] }
+ipnetwork = { version = "0.21", features = ["serde"] }
+strum = { version = "0.28", features = ["derive"] }
 rust-embed = { version = "8.5", features = ["mime-guess"] }
 mime_guess = "2.0"
-validator = { version = "0.19", features = ["derive"] }
-serde_with = "3.12"
-ts-rs = { version = "10.1", features = ["uuid-impl", "chrono-impl"] }
 
 [dev-dependencies]
-tower = { version = "0.4", features = ["util"] }
+tower = { version = "0.5", features = ["util"] }
 [profile.release]
 opt-level = 3
 lto = true

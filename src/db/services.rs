@@ -112,11 +112,12 @@ impl Db {
     }
 
     pub async fn prune_health_checks(&self, days: u32) -> Result<u64, anyhow::Error> {
-        let sql = format!(
-            "DELETE FROM service_health_checks WHERE timestamp < NOW() - INTERVAL '{} days'",
-            days
-        );
-        let res = sqlx::query(&sql).execute(&self.pool).await?;
+        let res = sqlx::query(
+            "DELETE FROM service_health_checks WHERE timestamp < NOW() - make_interval(days => $1)",
+        )
+        .bind(days as i32)
+        .execute(&self.pool)
+        .await?;
         Ok(res.rows_affected())
     }
 

@@ -209,7 +209,7 @@ impl Db {
         query.push_str(&updates.join(", "));
         query.push_str(&format!(" WHERE id = ${param_idx}"));
 
-        let mut q = sqlx::query(&query);
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(query));
         if let Some(username) = payload.username {
             q = q.bind(username);
         }
