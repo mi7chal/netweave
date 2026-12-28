@@ -81,14 +81,9 @@ pub async fn ensure_default_users(db: &Db) {
             }
         };
 
+        let default_email = format!("{username}@homelab.local");
         match db
-            .create_user(
-                &username,
-                "admin@homelab.local",
-                Some(&hashed),
-                "ADMIN",
-                true,
-            )
+            .create_user(&username, &default_email, Some(&hashed), "ADMIN", true)
             .await
         {
             Ok(_) => tracing::info!("Default admin user created: {}", username),
