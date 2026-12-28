@@ -18,7 +18,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -80,13 +80,14 @@ jobs:
 
           git checkout -b "${branch}"
 
-          # Bump version in Cargo.toml, web/package.json, and compose.yaml
+          # Bump version in Cargo.toml, Cargo.lock, web/package.json, and compose.yaml
           sed -i "s/^version = \".*\"/version = \"${new_ver}\"/" Cargo.toml
+          sed -i '/name = "netweave"/{n;s/version = ".*"/version = "'"${new_ver}"'"/}' Cargo.lock
           sed -i "s/\"version\": \".*\"/\"version\": \"${new_ver}\"/" web/package.json
           short_ver="${new_ver%.*}"  # strip patch: 0.1.3 -> 0.1
           sed -i "s|mi7chal/netweave:.*|mi7chal/netweave:${short_ver}|" compose.yaml
 
-          git add Cargo.toml web/package.json compose.yaml CHANGELOG.md
+          git add Cargo.toml Cargo.lock web/package.json compose.yaml CHANGELOG.md
           git commit -m "chore(release): v${new_ver}"
           git push origin "${branch}"
 

@@ -1,6 +1,3 @@
-/// Database module for Homelab Manager application.
-///
-/// Provides structures and functions to interact with the PostgreSQL database,
 use crate::models::IpStatus;
 use ipnetwork::IpNetwork;
 use sqlx::postgres::PgPool;
@@ -8,11 +5,13 @@ use uuid::Uuid;
 
 pub mod devices;
 pub mod helpers;
+pub mod integrations;
 pub mod interfaces;
 pub mod ips;
 pub mod networks;
 pub mod services;
 pub mod settings;
+pub mod sync;
 pub mod users;
 
 pub struct CreateNetworkParams {
@@ -45,20 +44,13 @@ pub struct UpdateIpParams {
     pub description: Option<Option<String>>,
 }
 
-/// Database connection wrapper providing a repository pattern for all DB operations.
-/// Holds both the SeaORM connection (for ORM queries) and the raw SQLx pool
-/// (for migrations, session store, and queries requiring Postgres-specific casts).
-use sea_orm::{DatabaseConnection, SqlxPostgresConnector};
-
 #[derive(Clone)]
 pub struct Db {
-    pub conn: DatabaseConnection,
     pub pool: PgPool,
 }
 
 impl Db {
     pub fn new(pool: PgPool) -> Self {
-        let conn = SqlxPostgresConnector::from_sqlx_postgres_pool(pool.clone());
-        Self { conn, pool }
+        Self { pool }
     }
 }

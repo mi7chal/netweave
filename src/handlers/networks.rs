@@ -20,7 +20,8 @@ pub async fn create_network(
     State(state): State<AppState>,
     Json(payload): Json<CreateNetworkPayload>,
 ) -> AppResult<Json<Uuid>> {
-    let network_id = crate::services::NetworkService::create(&state.db, payload).await?;
+    let params = payload.to_params()?;
+    let network_id = state.db.create_network(params).await?;
     Ok(Json(network_id))
 }
 
@@ -41,7 +42,8 @@ pub async fn update_network(
     Path(id): Path<Uuid>,
     Json(payload): Json<UpdateNetworkPayload>,
 ) -> AppResult<Json<bool>> {
-    let result = crate::services::NetworkService::update(&state.db, id, payload).await?;
+    let params = payload.to_params()?;
+    let result = state.db.update_network(id, params).await?;
     Ok(Json(result))
 }
 
@@ -68,9 +70,7 @@ pub async fn create_network_ip(
     Json(payload): Json<CreateNetworkIpPayload>,
 ) -> AppResult<Json<Uuid>> {
     let ip_address = parse_ip_addr(&payload.ip_address)?;
-
     let mac_address = parse_optional_mac(&payload.mac_address);
-
     let status = parse_ip_status_or_default(payload.status.as_deref());
 
     let params = CreateIpParams {

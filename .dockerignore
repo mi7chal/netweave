@@ -1,7 +1,18 @@
-# Build artifacts
+# Build artifacts & caches
 target/
 web/node_modules/
 web/dist/
+.cache/
+.pnpm-store/
+
+# Documentation & tests
+docs/
+tests/
+*.md
+
+# CI/CD & scripts
+.github/
+scripts/
 
 # Git
 .git/

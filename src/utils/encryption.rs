@@ -18,9 +18,9 @@ fn is_dev_mode() -> bool {
 /// Panics if key is missing/invalid unless ENCRYPTION_KEY=dev or NETWEAVE_ENV=dev.
 pub fn validate_encryption_key() {
     match env::var("ENCRYPTION_KEY") {
-        Ok(k) if k == "dev" => {
+        Ok(k) if k == "dev" || (k.is_empty() && is_dev_mode()) => {
             tracing::warn!(
-                "Using insecure development key (ENCRYPTION_KEY=dev). \
+                "Using insecure development key (ENCRYPTION_KEY=dev or empty in dev mode). \
                  Set ENCRYPTION_KEY to a 64-char hex string for production."
             );
         }
@@ -96,9 +96,20 @@ pub fn decrypt(encrypted_base64: &str) -> Result<String> {
     Ok(String::from_utf8(plaintext)?)
 }
 
+/// Attempts to decrypt the value; falls back to plaintext if empty or not encrypted.
+pub fn decrypt_or_plain(val: &str) -> String {
+    if val.is_empty() {
+        return String::new();
+    }
+    match decrypt(val) {
+        Ok(decrypted) => decrypted,
+        Err(_) => val.to_string(),
+    }
+}
+
 fn get_encryption_key() -> Result<Vec<u8>> {
     match env::var("ENCRYPTION_KEY") {
-        Ok(k) if k == "dev" => Ok(dev_key()),
+        Ok(k) if k == "dev" || (k.is_empty() && is_dev_mode()) => Ok(dev_key()),
         Ok(k) if k.len() == 64 => {
             hex::decode(&k).map_err(|e| anyhow::anyhow!("Invalid hex in ENCRYPTION_KEY: {e}"))
         }

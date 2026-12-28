@@ -24,7 +24,7 @@ async fn main() {
 
     tracing::debug!("Connecting to database...");
     let pool = PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(20)
         .connect(&config.database_url)
         .await
         .unwrap_or_else(|e| {

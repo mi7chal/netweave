@@ -22,7 +22,8 @@ pub async fn create_service(
     State(state): State<AppState>,
     Json(payload): Json<CreateServicePayload>,
 ) -> AppResult<Json<Uuid>> {
-    let service_id = crate::services::ServiceService::create(&state.db, payload).await?;
+    payload.validate()?;
+    let service_id = state.db.create_service(payload).await?;
     Ok(Json(service_id))
 }
 
@@ -43,7 +44,8 @@ pub async fn update_service(
     Path(id): Path<Uuid>,
     Json(payload): Json<CreateServicePayload>,
 ) -> AppResult<Json<bool>> {
-    let result = crate::services::ServiceService::update(&state.db, id, payload).await?;
+    payload.validate()?;
+    let result = state.db.update_service(id, payload).await?;
     Ok(Json(result))
 }
 

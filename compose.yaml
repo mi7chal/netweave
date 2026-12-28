@@ -1,15 +1,15 @@
-# ============================================
-# NetWeave — Production Deployment
-# ============================================
-# Usage: docker compose up -d
+# NetWeave Production Deployment
 #
-# Copy .env.example to .env and configure before starting.
-# See README.md for full configuration reference.
+# This compose sets up NetWeave itself and database (Postgres 16).
+#
+# In order to deploy first copy content from `.env.example` to `.env` and change required configuration.
+# Then just run `docker compose up`
 
 services:
   app:
-    image: mi7chal/netweave:0.1
+    image: mi7chal/netweave:0.2
     container_name: netweave
+    env_file: [.env]
     environment:
       DATABASE_URL: "postgres://${DATABASE_USER}:${DATABASE_PASSWORD}@db:5432/${DATABASE_NAME}"
       SERVER_PORT: ${SERVER_PORT:-8789}

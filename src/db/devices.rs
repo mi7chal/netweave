@@ -1,123 +1,165 @@
-use super::Db;
-use crate::entities::{devices, interfaces, ip_addresses, networks, services};
+use crate::db::Db;
 use crate::models::{
-    CreateDevicePayload, Device, DeviceDetails, DeviceListView, DeviceType, InterfaceWithIps,
+    CreateDevicePayload, DashboardService, Device, DeviceListView, DeviceType, Interface,
+    InterfaceWithIps, IpAddress,
 };
-use sea_orm::sea_query::{Alias, Expr};
-use sea_orm::*;
-use sea_orm::{QueryOrder, QuerySelect};
+use chrono::{DateTime, Utc};
+use ipnetwork::IpNetwork;
 use std::collections::HashMap;
 use uuid::Uuid;
 
+#[derive(sqlx::FromRow)]
+struct RawDeviceListRow {
+    id: Uuid,
+    parent_device_id: Option<Uuid>,
+    hostname: String,
+    #[sqlx(rename = "type")]
+    device_type: DeviceType,
+    cpu_cores: Option<i16>,
+    ram_gb: Option<f32>,
+    storage_gb: Option<f32>,
+    os_info: Option<String>,
+    created_at: DateTime<Utc>,
+    primary_ip: Option<IpNetwork>,
+    mac_address: Option<mac_address::MacAddress>,
+    is_static: Option<bool>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RawIpRow {
+    id: Uuid,
+    network_id: Uuid,
+    interface_id: Option<Uuid>,
+    ip_address: IpNetwork,
+    mac_address: Option<mac_address::MacAddress>,
+    status: crate::models::IpStatus,
+    description: Option<String>,
+    is_static: bool,
+}
+
+pub struct DeviceDetailsRaw {
+    pub device: Device,
+    pub interfaces: Vec<InterfaceWithIps>,
+    pub services: Vec<DashboardService>,
+}
+
 impl Db {
+    pub async fn get_device_hostname(&self, id: Uuid) -> Result<Option<String>, anyhow::Error> {
+        let hostname: Option<(String,)> =
+            sqlx::query_as("SELECT hostname FROM devices WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(hostname.map(|(h,)| h))
+    }
+
+    pub async fn get_device_interface(
+        &self,
+        device_id: Uuid,
+        interface_id: Uuid,
+    ) -> Result<Option<Interface>, anyhow::Error> {
+        let iface = sqlx::query_as::<_, Interface>(
+            "SELECT id, device_id, name, mac_address, type \
+             FROM interfaces WHERE id = $1 AND device_id = $2",
+        )
+        .bind(interface_id)
+        .bind(device_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(iface)
+    }
+
+    pub async fn get_primary_interface_mac(
+        &self,
+        device_id: Uuid,
+    ) -> Result<Option<mac_address::MacAddress>, anyhow::Error> {
+        let row: Option<(Option<mac_address::MacAddress>,)> = sqlx::query_as(
+            "SELECT mac_address FROM interfaces WHERE device_id = $1 ORDER BY name ASC LIMIT 1",
+        )
+        .bind(device_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(|(mac,)| mac))
+    }
+
     pub async fn list_devices(
         &self,
         search: Option<String>,
     ) -> Result<Vec<DeviceListView>, anyhow::Error> {
-        let search = search.unwrap_or_default().to_lowercase();
+        let search_pattern = search
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{}%", s));
 
-        let mut query = devices::Entity::find();
-
-        if !search.is_empty() {
-            let s = format!("%{}%", search);
-
-            // Allow casting INET/MACADDR to text for LIKE search
-            let mac_cast = Expr::col(interfaces::Column::MacAddress).cast_as(Alias::new("text"));
-            let ip_cast = Expr::col(ip_addresses::Column::IpAddress).cast_as(Alias::new("text"));
-
-            query = query
-                .join(
-                    sea_orm::JoinType::LeftJoin,
-                    devices::Relation::Interfaces.def(),
+        let sql = r#"
+            SELECT
+                d.id,
+                d.parent_device_id,
+                d.hostname,
+                d.type,
+                d.cpu_cores,
+                d.ram_gb,
+                d.storage_gb,
+                d.os_info,
+                d.created_at,
+                (
+                    SELECT ip.ip_address
+                    FROM interfaces i
+                    JOIN ip_addresses ip ON ip.interface_id = i.id
+                    WHERE i.device_id = d.id
+                    ORDER BY ip.is_static DESC, (i.name = 'eth0') DESC, i.name ASC
+                    LIMIT 1
+                ) AS primary_ip,
+                (
+                    SELECT i.mac_address
+                    FROM interfaces i
+                    WHERE i.device_id = d.id
+                    ORDER BY (i.name = 'eth0') DESC, i.name ASC
+                    LIMIT 1
+                ) AS mac_address,
+                (
+                    SELECT ip.is_static
+                    FROM interfaces i
+                    JOIN ip_addresses ip ON ip.interface_id = i.id
+                    WHERE i.device_id = d.id
+                    ORDER BY ip.is_static DESC, (i.name = 'eth0') DESC, i.name ASC
+                    LIMIT 1
+                ) AS is_static
+            FROM devices d
+            WHERE ($1::text IS NULL OR (
+                d.hostname ILIKE $1
+                OR d.type ILIKE $1
+                OR d.os_info ILIKE $1
+                OR EXISTS (
+                    SELECT 1 FROM interfaces i
+                    LEFT JOIN ip_addresses ip ON ip.interface_id = i.id
+                    WHERE i.device_id = d.id
+                    AND (i.mac_address::text ILIKE $1 OR ip.ip_address::text ILIKE $1)
                 )
-                .join(
-                    sea_orm::JoinType::LeftJoin,
-                    ip_addresses::Relation::Interface.def().rev(),
-                )
-                .filter(
-                    Condition::any()
-                        .add(devices::Column::Hostname.like(&s))
-                        .add(devices::Column::Type.like(&s))
-                        .add(devices::Column::OsInfo.like(&s))
-                        .add(mac_cast.clone().like(&s))
-                        .add(ip_cast.clone().like(&s)),
-                )
-                // Group by to avoid duplicates since we're joining 1-to-many relationships
-                .group_by(devices::Column::Id);
-        }
+            ))
+            ORDER BY d.hostname ASC
+        "#;
 
-        let devices_models = query
-            .order_by_asc(devices::Column::Hostname)
-            .all(&self.conn)
+        let rows = sqlx::query_as::<_, RawDeviceListRow>(sql)
+            .bind(search_pattern)
+            .fetch_all(&self.pool)
             .await?;
 
-        if devices_models.is_empty() {
-            return Ok(vec![]);
-        }
-
-        let device_ids: Vec<Uuid> = devices_models.iter().map(|d| d.id).collect();
-
-        let interfaces_models = interfaces::Entity::find()
-            .filter(interfaces::Column::DeviceId.is_in(device_ids))
-            .filter(interfaces::Column::Name.eq("eth0"))
-            .all(&self.conn)
-            .await?;
-
-        let interface_ids: Vec<Uuid> = interfaces_models.iter().map(|i| i.id).collect();
-        // Map device_id -> Interface
-        let mut device_interface_map = HashMap::new();
-        for i in &interfaces_models {
-            device_interface_map.insert(i.device_id, i);
-        }
-        let mut interface_ip_map: HashMap<Uuid, &ip_addresses::Model> = HashMap::new();
-        let ips_models = if !interface_ids.is_empty() {
-            ip_addresses::Entity::find()
-                .filter(ip_addresses::Column::InterfaceId.is_in(interface_ids))
-                .all(&self.conn)
-                .await?
-        } else {
-            vec![]
-        };
-
-        // Prefer static IPs when choosing the primary IP for display
-        for ip in &ips_models {
-            let Some(iface_id) = ip.interface_id else {
-                continue;
-            };
-            let existing = interface_ip_map.get(&iface_id);
-            let should_insert = match existing {
-                None => true,
-                Some(current) => !current.is_static && ip.is_static,
-            };
-            if should_insert {
-                interface_ip_map.insert(iface_id, ip);
-            }
-        }
-
-        Ok(devices_models
+        Ok(rows
             .into_iter()
-            .map(|d| {
-                let dt: DeviceType = d.r#type.as_str().into();
-
-                let primary_interface = device_interface_map.get(&d.id);
-                let mac_address =
-                    primary_interface.and_then(|i| i.mac_address.as_ref().map(|m| m.0));
-
-                let primary_ip_record = primary_interface.and_then(|i| interface_ip_map.get(&i.id));
-
-                let primary_ip = primary_ip_record.map(|ip| ip.ip_address.ip());
-                let is_static = primary_ip_record.map(|ip| ip.is_static);
-
-                DeviceListView {
-                    id: d.id,
-                    hostname: d.hostname,
-                    device_type: dt,
-                    os_info: d.os_info,
-                    created_at: d.created_at.into(),
-                    primary_ip,
-                    mac_address,
-                    is_static,
-                }
+            .map(|r| DeviceListView {
+                id: r.id,
+                parent_device_id: r.parent_device_id,
+                hostname: r.hostname,
+                device_type: r.device_type,
+                cpu_cores: r.cpu_cores.map(|c| c as i32),
+                ram_gb: r.ram_gb.map(|rg| rg.round() as i32),
+                storage_gb: r.storage_gb.map(|s| s.round() as i32),
+                os_info: r.os_info,
+                created_at: r.created_at,
+                primary_ip: r.primary_ip.map(|ip| ip.ip()),
+                mac_address: r.mac_address,
+                is_static: r.is_static,
             })
             .collect())
     }
@@ -125,137 +167,156 @@ impl Db {
     pub async fn get_device_details(
         &self,
         id: Uuid,
-    ) -> Result<Option<DeviceDetails>, anyhow::Error> {
-        let device_model = devices::Entity::find_by_id(id).one(&self.conn).await?;
+    ) -> Result<Option<DeviceDetailsRaw>, anyhow::Error> {
+        let device = sqlx::query_as::<_, Device>(
+            "SELECT id, parent_device_id, hostname, type, cpu_cores, ram_gb, storage_gb, os_info, meta_data, created_at \
+             FROM devices WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
 
-        let d = match device_model {
+        let device = match device {
             Some(d) => d,
             None => return Ok(None),
         };
 
-        // Fetch all interfaces
-        let interfaces_models = interfaces::Entity::find()
-            .filter(interfaces::Column::DeviceId.eq(d.id))
-            .all(&self.conn)
-            .await?;
+        let interfaces = sqlx::query_as::<_, Interface>(
+            "SELECT id, device_id, name, mac_address, type \
+             FROM interfaces WHERE device_id = $1 ORDER BY name ASC",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
 
-        // Fetch all IPs for these interfaces
-        let interface_ids: Vec<Uuid> = interfaces_models.iter().map(|i| i.id).collect();
-        let mut ips_map: HashMap<Uuid, Vec<crate::models::IpAddress>> = HashMap::new();
+        let interface_ids: Vec<Uuid> = interfaces.iter().map(|i| i.id).collect();
+        let mut ips_map: HashMap<Uuid, Vec<IpAddress>> = HashMap::new();
 
         if !interface_ids.is_empty() {
-            let ips_models = ip_addresses::Entity::find()
-                .filter(ip_addresses::Column::InterfaceId.is_in(interface_ids))
-                .all(&self.conn)
-                .await?;
+            let ip_rows = sqlx::query_as::<_, RawIpRow>(
+                "SELECT id, network_id, interface_id, ip_address, mac_address, status, description, is_static \
+                 FROM ip_addresses WHERE interface_id = ANY($1) ORDER BY ip_address ASC",
+            )
+            .bind(&interface_ids)
+            .fetch_all(&self.pool)
+            .await?;
 
-            for ip in ips_models {
-                if let Some(interface_id) = ip.interface_id {
-                    ips_map
-                        .entry(interface_id)
-                        .or_default()
-                        .push(crate::models::IpAddress::from(ip));
+            for row in ip_rows {
+                if let Some(iface_id) = row.interface_id {
+                    ips_map.entry(iface_id).or_default().push(IpAddress {
+                        id: row.id,
+                        network_id: row.network_id,
+                        interface_id: row.interface_id,
+                        ip_address: row.ip_address.ip(),
+                        mac_address: row.mac_address,
+                        status: row.status,
+                        description: row.description,
+                        is_static: row.is_static,
+                    });
                 }
             }
         }
 
-        let device_entity = Device::from(d);
-
-        let interfaces_with_ips = interfaces_models
+        let interfaces_with_ips = interfaces
             .into_iter()
-            .map(|i| {
-                let iface_id = i.id;
+            .map(|iface| {
+                let ips = ips_map.remove(&iface.id).unwrap_or_default();
                 InterfaceWithIps {
-                    interface: crate::models::Interface::from(i),
-                    ips: ips_map.remove(&iface_id).unwrap_or_default(),
+                    interface: iface,
+                    ips,
                 }
             })
             .collect();
 
-        // Fetch services for this device
-        let services_models = services::Entity::find()
-            .filter(services::Column::DeviceId.eq(device_entity.id))
-            .all(&self.conn)
-            .await?;
+        let services = sqlx::query_as::<_, DashboardService>(
+            r#"
+            SELECT
+                s.id,
+                s.name,
+                s.base_url,
+                s.health_endpoint,
+                COALESCE(s.is_public, false) AS is_public,
+                COALESCE(s.total_checks, 0) AS total_checks,
+                COALESCE(s.successful_checks, 0) AS successful_checks,
+                COALESCE(d.hostname, '') AS device_hostname,
+                s.device_id,
+                s.icon_url
+            FROM services s
+            LEFT JOIN devices d ON s.device_id = d.id
+            WHERE s.device_id = $1
+            ORDER BY s.name ASC
+            "#,
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
 
-        Ok(Some(DeviceDetails {
-            device: device_entity,
+        Ok(Some(DeviceDetailsRaw {
+            device,
             interfaces: interfaces_with_ips,
-            services: services_models
-                .into_iter()
-                .map(crate::models::Service::from)
-                .collect(),
+            services,
         }))
     }
 
     pub async fn create_device(&self, params: CreateDevicePayload) -> Result<Uuid, anyhow::Error> {
         let new_id = Uuid::now_v7();
+        let mut txn = self.pool.begin().await?;
 
-        let txn = self.conn.begin().await?;
+        sqlx::query(
+            "INSERT INTO devices (id, parent_device_id, hostname, type, os_info, cpu_cores, ram_gb, storage_gb, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())",
+        )
+        .bind(new_id)
+        .bind(params.parent_device_id)
+        .bind(&params.hostname)
+        .bind(&params.device_type)
+        .bind(&params.os_info)
+        .bind(params.cpu_cores)
+        .bind(params.ram_gb)
+        .bind(params.storage_gb)
+        .execute(&mut *txn)
+        .await?;
 
-        let device = devices::ActiveModel {
-            id: Set(new_id),
-            parent_device_id: Set(params.parent_device_id),
-            hostname: Set(params.hostname),
-            r#type: Set(params.device_type),
-            os_info: Set(params.os_info),
-            cpu_cores: Set(params.cpu_cores),
-            ram_gb: Set(params.ram_gb),
-            storage_gb: Set(params.storage_gb),
-            ..Default::default()
-        };
-        device.insert(&txn).await?;
-
-        // Create default interface 'eth0'
-        let mac_str = params.mac_address.clone();
+        // Create default interface eth0
         let interface_id = Uuid::now_v7();
-        let sql = r#"
-            INSERT INTO interfaces (id, device_id, name, mac_address, type, created_at)
-            VALUES ($1, $2, $3, CAST($4 AS macaddr), $5, $6)
-        "#;
-        let stmt = Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            sql,
-            vec![
-                interface_id.into(),
-                new_id.into(),
-                "eth0".to_string().into(),
-                mac_str.into(),
-                Some("ethernet".to_string()).into(),
-                chrono::Utc::now().into(),
-            ],
-        );
-        txn.execute(stmt).await?;
+        let mac_str = params.mac_address.filter(|m| !m.is_empty());
+        sqlx::query(
+            "INSERT INTO interfaces (id, device_id, name, mac_address, type, created_at) \
+             VALUES ($1, $2, $3, CAST($4 AS macaddr), $5, NOW())",
+        )
+        .bind(interface_id)
+        .bind(new_id)
+        .bind("eth0")
+        .bind(&mac_str)
+        .bind("ethernet")
+        .execute(&mut *txn)
+        .await?;
 
-        // If an IP address was provided, create an IP assignment
-        if let Some(ip_str) = params.ip_address {
+        // Optional static IP
+        if let Some(ip_str) = params.ip_address.filter(|ip| !ip.is_empty()) {
             if let Ok(ip_addr) = ip_str.parse::<std::net::IpAddr>() {
-                // Find the matching network by CIDR
-                let all_networks = networks::Entity::find().all(&txn).await?;
-                let matching_network = all_networks.iter().find(|n| n.cidr.contains(ip_addr));
+                #[derive(sqlx::FromRow)]
+                struct NetRow {
+                    id: Uuid,
+                    cidr: IpNetwork,
+                }
+                let all_networks: Vec<NetRow> = sqlx::query_as("SELECT id, cidr FROM networks")
+                    .fetch_all(&mut *txn)
+                    .await?;
 
-                if let Some(network) = matching_network {
-                    let ip_net = super::helpers::ip_to_network(ip_addr)?;
-                    let ip_id = Uuid::now_v7();
-
-                    let ip_sql = r#"
-                        INSERT INTO ip_addresses (id, interface_id, network_id, ip_address, is_static, status)
-                        VALUES ($1, $2, $3, $4, $5, $6)
-                        ON CONFLICT (network_id, ip_address) DO NOTHING
-                    "#;
-                    let ip_stmt = Statement::from_sql_and_values(
-                        DatabaseBackend::Postgres,
-                        ip_sql,
-                        vec![
-                            ip_id.into(),
-                            interface_id.into(),
-                            network.id.into(),
-                            ip_net.into(),
-                            true.into(),
-                            "ACTIVE".to_string().into(),
-                        ],
-                    );
-                    txn.execute(ip_stmt).await?;
+                if let Some(network) = all_networks.iter().find(|n| n.cidr.contains(ip_addr)) {
+                    let ip_network = crate::db::helpers::ip_to_network(ip_addr)?;
+                    sqlx::query(
+                        "INSERT INTO ip_addresses (id, interface_id, network_id, ip_address, is_static, status) \
+                         VALUES ($1, $2, $3, $4, TRUE, 'ACTIVE') \
+                         ON CONFLICT (network_id, ip_address) DO NOTHING",
+                    )
+                    .bind(Uuid::now_v7())
+                    .bind(interface_id)
+                    .bind(network.id)
+                    .bind(ip_network)
+                    .execute(&mut *txn)
+                    .await?;
                 } else {
                     tracing::warn!(
                         "No matching network found for IP {}, skipping IP assignment",
@@ -266,7 +327,6 @@ impl Db {
         }
 
         txn.commit().await?;
-
         Ok(new_id)
     }
 
@@ -275,66 +335,54 @@ impl Db {
         id: Uuid,
         params: CreateDevicePayload,
     ) -> Result<bool, anyhow::Error> {
-        let txn = self.conn.begin().await?;
+        let mut txn = self.pool.begin().await?;
 
-        let device_model = match devices::Entity::find_by_id(id).one(&txn).await? {
-            Some(d) => d,
-            None => return Ok(false),
-        };
+        let res = sqlx::query(
+            "UPDATE devices SET parent_device_id = $1, hostname = $2, type = $3, os_info = $4, \
+             cpu_cores = $5, ram_gb = $6, storage_gb = $7 WHERE id = $8",
+        )
+        .bind(params.parent_device_id)
+        .bind(&params.hostname)
+        .bind(&params.device_type)
+        .bind(&params.os_info)
+        .bind(params.cpu_cores)
+        .bind(params.ram_gb)
+        .bind(params.storage_gb)
+        .bind(id)
+        .execute(&mut *txn)
+        .await?;
 
-        let mut device: devices::ActiveModel = device_model.into();
+        if res.rows_affected() == 0 {
+            return Ok(false);
+        }
 
-        device.parent_device_id = Set(params.parent_device_id);
-        device.hostname = Set(params.hostname);
-        device.r#type = Set(params.device_type);
-        device.os_info = Set(params.os_info);
-        device.cpu_cores = Set(params.cpu_cores);
-        device.ram_gb = Set(params.ram_gb);
-        device.storage_gb = Set(params.storage_gb);
-
-        device.update(&txn).await?;
-
-        // Update eth0 mac if provided
         if let Some(mac_str) = params.mac_address {
-            // Try parsing first
-            if let Ok(_mac) = mac_str.parse::<mac_address::MacAddress>() {
-                // Try find existing eth0
-                let eth0 = interfaces::Entity::find()
-                    .filter(interfaces::Column::DeviceId.eq(id))
-                    .filter(interfaces::Column::Name.eq("eth0"))
-                    .one(&txn)
-                    .await?;
+            if mac_str.parse::<mac_address::MacAddress>().is_ok() {
+                let eth0: Option<(Uuid,)> = sqlx::query_as(
+                    "SELECT id FROM interfaces WHERE device_id = $1 AND name = 'eth0'",
+                )
+                .bind(id)
+                .fetch_optional(&mut *txn)
+                .await?;
 
-                if let Some(eth0_model) = eth0 {
-                    let sql = r#"
-                        UPDATE interfaces SET mac_address = CAST($1 AS macaddr)
-                        WHERE id = $2
-                    "#;
-                    let stmt = Statement::from_sql_and_values(
-                        DatabaseBackend::Postgres,
-                        sql,
-                        vec![mac_str.into(), eth0_model.id.into()],
-                    );
-                    txn.execute(stmt).await?;
+                if let Some((eth0_id,)) = eth0 {
+                    sqlx::query(
+                        "UPDATE interfaces SET mac_address = CAST($1 AS macaddr) WHERE id = $2",
+                    )
+                    .bind(&mac_str)
+                    .bind(eth0_id)
+                    .execute(&mut *txn)
+                    .await?;
                 } else {
-                    // create if missing
-                    let sql = r#"
-                        INSERT INTO interfaces (id, device_id, name, mac_address, type, created_at)
-                        VALUES ($1, $2, $3, CAST($4 AS macaddr), $5, $6)
-                    "#;
-                    let stmt = Statement::from_sql_and_values(
-                        DatabaseBackend::Postgres,
-                        sql,
-                        vec![
-                            Uuid::now_v7().into(),
-                            id.into(),
-                            "eth0".to_string().into(),
-                            mac_str.into(),
-                            Some("ethernet".to_string()).into(),
-                            chrono::Utc::now().into(),
-                        ],
-                    );
-                    txn.execute(stmt).await?;
+                    sqlx::query(
+                        "INSERT INTO interfaces (id, device_id, name, mac_address, type, created_at) \
+                         VALUES ($1, $2, 'eth0', CAST($3 AS macaddr), 'ethernet', NOW())",
+                    )
+                    .bind(Uuid::now_v7())
+                    .bind(id)
+                    .bind(&mac_str)
+                    .execute(&mut *txn)
+                    .await?;
                 }
             }
         }
@@ -344,7 +392,10 @@ impl Db {
     }
 
     pub async fn delete_device(&self, id: Uuid) -> Result<bool, anyhow::Error> {
-        let res = devices::Entity::delete_by_id(id).exec(&self.conn).await?;
-        Ok(res.rows_affected > 0)
+        let res = sqlx::query("DELETE FROM devices WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
     }
 }

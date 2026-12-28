@@ -1,11 +1,19 @@
 # Todo
 - [ ] Kea integration
 - [ ] Unifi integration
-- [ ] Proxmox API Integration - importing devices
-- [ ] Add separate develop docker image
+- [x] Proxmox API Integration - importing devices
+- [x] Add separate develop docker image
 - [ ] Add customizable roles (from OIDC) to the dashboard services. Consider if Authentik integration could be used.
-- [ ] Exapnd tests coverage.
-- [ ] Migrate design to be non-AI.
+- [x] Expand tests coverage.
+- [x] Network visualization
+- [ ] Add uptime illustration (https://ui.aceternity.com/blocks/illustrations)
+- [ ] Add cleaner banners, consider https://ui.8starlabs.com/docs/components/status-indicator
+- [ ] Improve management options for devices, consider https://animate-ui.com/docs/components/community/management-bar
+- [ ] Improve dashboard (stats), consider shadcn/ui built-ins or https://blocks.so/stats
+- [ ] Consider animated icons https://www.chamaac.com/components/animated-icons
+- [ ] Check https://www.diceui.com/docs/components/radix/tour (statuses, tables, inputs, colors etc)
+- [ ] Also check https://www.hextaui.com/, https://lucide-animated.com, https://ui.pacekit.dev, https://gsap.pacekit.dev, https://reui.io/, https://spell.sh/, https://www.roiui.com, https://shark.vini.one/, https://smoothui.dev/, https://ui.spectrumhq.in/, https://svgl.app (svg logos),  https://ui.tripled.work/, https://wigggle-ui.vercel.app (widgets), https://www.shieldcn.dev (badges)
+- [x] Migrate design to be non-AI.
 - [x] Add checks to prevent overwriting docker x.x.x images
 - [x] Add husky or prek and run commands like cargo fmt before commit
 - [x] Add `compose.yml` version update to `bump-version` script. Compose should use explicit x.x version tag to prevnt breaking changes.

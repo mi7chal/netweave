@@ -1,0 +1,72 @@
+# Development Dockerfile for NetWeave
+# Combines Rust and Node.js environments with live reloading support
+
+FROM node:22-bookworm-slim AS node-base
+
+FROM rust:1.94-slim-bookworm
+
+# Install required build tools, SSL libraries, and development utilities
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config \
+    libssl-dev \
+    curl \
+    ca-certificates \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy Node.js runtime and tools from node:22-bookworm-slim
+COPY --from=node-base /usr/local/include/node /usr/local/include/node
+COPY --from=node-base /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=node-base /usr/local/bin /usr/local/bin
+
+# Enable corepack and install pnpm
+RUN corepack enable && npm install -g pnpm@10
+
+# Install cargo-watch for backend live code reloading
+RUN cargo install cargo-watch
+
+WORKDIR /app
+
+# Copy dependency manifests first for layer caching
+COPY Cargo.toml Cargo.lock ./
+COPY web/package.json web/pnpm-lock.yaml ./web/
+
+# Pre-fetch and pre-install web dependencies
+RUN cd /app/web && pnpm install --frozen-lockfile
+
+# Copy application sources and migrations
+COPY migrations/ ./migrations/
+COPY src/ ./src/
+COPY web/ ./web/
+
+# Build frontend assets so rust-embed compiles when cargo-watch starts
+RUN cd /app/web && pnpm build
+
+# Create entrypoint script for running both backend (cargo-watch) and frontend (vite dev)
+RUN printf '%s\n' \
+    '#!/bin/bash' \
+    'set -e' \
+    'trap "kill 0" SIGINT SIGTERM' \
+    'echo "=== Starting NetWeave Development Environment ==="' \
+    'if [ ! -d "/app/web/node_modules" ] || [ -z "$(ls -A /app/web/node_modules 2>/dev/null)" ]; then' \
+    '    echo "[dev] Installing web dependencies..."' \
+    '    (cd /app/web && pnpm install)' \
+    'fi' \
+    'echo "[dev] Starting Vite frontend dev server on port 5173..."' \
+    '(cd /app/web && pnpm dev --host 0.0.0.0) &' \
+    'echo "[dev] Starting Cargo Watch backend on port 8789..."' \
+    'cargo watch -x run &' \
+    'wait' \
+    > /usr/local/bin/dev-entrypoint.sh \
+    && chmod +x /usr/local/bin/dev-entrypoint.sh
+
+# Expose backend (8789) and frontend Vite dev server (5173) ports
+EXPOSE 8789 5173
+
+# Environment defaults for development
+ENV RUST_LOG=info \
+    NETWEAVE_ENV=dev \
+    SERVER_PORT=8789 \
+    WEB_PORT=5173
+
+CMD ["/usr/local/bin/dev-entrypoint.sh"]

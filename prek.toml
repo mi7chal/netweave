@@ -1,3 +1,4 @@
+# Prek is a fast pre-commit alternative written in Rust.
 [[repos]]
 repo = "builtin"
 
@@ -5,14 +6,50 @@ repo = "builtin"
 id = "trailing-whitespace"
 stages = ["pre-commit"]
 
+[[repos.hooks]]
+id = "end-of-file-fixer"
+stages = ["pre-commit"]
+
+[[repos.hooks]]
+id = "check-yaml"
+stages = ["pre-commit"]
+
+[[repos.hooks]]
+id = "check-toml"
+stages = ["pre-commit"]
+
+[[repos.hooks]]
+id = "check-json"
+exclude = "tsconfig.*\\.json"
+stages = ["pre-commit"]
+
+[[repos.hooks]]
+id = "check-merge-conflict"
+stages = ["pre-commit"]
+
+[[repos.hooks]]
+id = "detect-private-key"
+stages = ["pre-commit"]
+
 [[repos]]
 repo = "local"
 
+# --- Pre-commit: Fast checks (<2s) ---
 [[repos.hooks]]
 id = "cargo-fmt"
 name = "cargo fmt (check)"
 language = "system"
 entry = "cargo fmt --all --check"
+files = "(^Cargo\\.(toml|lock)$|\\.rs$)"
+pass_filenames = false
+stages = ["pre-commit"]
+
+[[repos.hooks]]
+id = "web-pnpm-format-check"
+name = "web pnpm format:check"
+language = "system"
+entry = "pnpm --dir web format:check"
+files = "^web/"
 pass_filenames = false
 stages = ["pre-commit"]
 
@@ -20,23 +57,18 @@ stages = ["pre-commit"]
 id = "web-pnpm-lint"
 name = "web pnpm lint"
 language = "system"
-entry = "cd web && pnpm lint"
+entry = "pnpm --dir web lint"
+files = "^web/"
 pass_filenames = false
 stages = ["pre-commit"]
 
-[[repos.hooks]]
-id = "cargo-clippy"
-name = "cargo clippy (fast set)"
-language = "system"
-entry = "cargo clippy --workspace --lib --bins -- -D warnings"
-pass_filenames = false
-stages = ["pre-commit"]
-
+# --- Pre-push: Full verification ---
 [[repos.hooks]]
 id = "cargo-clippy-all-targets"
 name = "cargo clippy (all targets, deny warnings)"
 language = "system"
 entry = "cargo clippy --all-targets -- -D warnings"
+files = "(^Cargo\\.(toml|lock)$|\\.rs$)"
 pass_filenames = false
 stages = ["pre-push"]
 
@@ -45,14 +77,7 @@ id = "cargo-test"
 name = "cargo test"
 language = "system"
 entry = "cargo test"
-pass_filenames = false
-stages = ["pre-push"]
-
-[[repos.hooks]]
-id = "cargo-audit"
-name = "cargo audit"
-language = "system"
-entry = "cargo audit"
+files = "(^Cargo\\.(toml|lock)$|\\.rs$)"
 pass_filenames = false
 stages = ["pre-push"]
 
@@ -60,14 +85,7 @@ stages = ["pre-push"]
 id = "web-pnpm-test"
 name = "web pnpm test"
 language = "system"
-entry = "cd web && pnpm test --run"
-pass_filenames = false
-stages = ["pre-push"]
-
-[[repos.hooks]]
-id = "web-pnpm-build"
-name = "web pnpm build"
-language = "system"
-entry = "cd web && pnpm build"
+entry = "pnpm --dir web test --run"
+files = "^web/"
 pass_filenames = false
 stages = ["pre-push"]

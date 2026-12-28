@@ -15,6 +15,7 @@ pub struct Config {
     pub rust_log: String,
     pub oidc_enabled: bool,
     pub oidc_config: Option<OidcConfig>,
+    pub monitor_allow_self_signed: bool,
 }
 
 /// General oidc config.
@@ -109,6 +110,10 @@ impl Config {
             None
         };
 
+        let monitor_allow_self_signed = env::var("MONITOR_ALLOW_SELF_SIGNED")
+            .map(|v| v == "true" || v == "1")
+            .unwrap_or(false);
+
         Ok(Self {
             database_url,
             port,
@@ -118,6 +123,7 @@ impl Config {
             rust_log,
             oidc_enabled,
             oidc_config,
+            monitor_allow_self_signed,
         })
     }
 }

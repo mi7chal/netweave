@@ -12,8 +12,13 @@ pub fn deserialize_checkbox<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let s = String::deserialize(deserializer)?;
-    Ok(matches!(s.as_str(), "on" | "true" | "1"))
+    let v = Value::deserialize(deserializer)?;
+    match v {
+        Value::Bool(b) => Ok(b),
+        Value::String(s) => Ok(matches!(s.as_str(), "on" | "true" | "1")),
+        Value::Number(n) => Ok(n.as_i64() == Some(1)),
+        _ => Ok(false),
+    }
 }
 
 /// Deserialize empty strings as None for optional fields
@@ -32,6 +37,53 @@ where
             .map(Some)
             .map_err(serde::de::Error::custom),
         _ => Ok(None),
+    }
+}
+
+/// Deserialize an optional list of strings from either a CSV string or a JSON array of strings.
+pub fn deserialize_optional_string_list<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let v: Option<Value> = Option::deserialize(deserializer)?;
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let items: Vec<String> = s
+                .split(',')
+                .map(|part| part.trim().to_string())
+                .filter(|part| !part.is_empty())
+                .collect();
+            if items.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(items))
+            }
+        }
+        Some(Value::Array(arr)) => {
+            let mut items = Vec::with_capacity(arr.len());
+            for elem in arr {
+                match elem {
+                    Value::String(s) => {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            items.push(trimmed.to_string());
+                        }
+                    }
+                    _ => return Err(serde::de::Error::custom("Expected array of strings")),
+                }
+            }
+            if items.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(items))
+            }
+        }
+        _ => Err(serde::de::Error::custom(
+            "Expected string or array of strings",
+        )),
     }
 }
 
@@ -74,20 +126,21 @@ pub fn validate_cidr(cidr: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate URL format
-pub fn validate_url(url: &str) -> Result<()> {
-    if url.is_empty() {
+/// Validate URL format using standard url crate
+pub fn validate_url(url_str: &str) -> Result<()> {
+    if url_str.is_empty() {
         return Err(anyhow!("URL cannot be empty"));
     }
-    if url.len() > 2048 {
+    if url_str.len() > 2048 {
         return Err(anyhow!("URL too long (max 2048 chars)"));
     }
-    // Basic URL validation - must start with http/https
-    if !url.starts_with("http://") && !url.starts_with("https://") {
+    let parsed = url::Url::parse(url_str).map_err(|e| anyhow!("Invalid URL format: {}", e))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err(anyhow!("URL must start with http:// or https://"));
     }
-    // Basic validation without external URL parsing crate
-    // More thorough validation can be added later
+    if parsed.host_str().is_none() {
+        return Err(anyhow!("URL must have a valid host"));
+    }
     Ok(())
 }
 
@@ -144,5 +197,18 @@ mod tests {
     fn test_validate_name_too_long() {
         let long = "a".repeat(101);
         assert!(validate_name(&long, "Field", 100).is_err());
+    }
+
+    #[test]
+    fn test_validate_url_valid() {
+        assert!(validate_url("http://192.168.1.1:8080/path").is_ok());
+        assert!(validate_url("https://homelab.local").is_ok());
+    }
+
+    #[test]
+    fn test_validate_url_invalid() {
+        assert!(validate_url("").is_err());
+        assert!(validate_url("ftp://server.local").is_err());
+        assert!(validate_url("not a url").is_err());
     }
 }

@@ -14,9 +14,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
+          ref: main
           fetch-depth: 0
 
       - name: Create tag + release
@@ -39,3 +41,6 @@ jobs:
           gh release create "${tag}" \
             --title "${tag}" \
             --notes "${body}"
+
+          # Trigger Docker publish workflow directly to avoid GITHUB_TOKEN push suppression
+          gh workflow run docker-publish.yml --ref "${tag}" || true

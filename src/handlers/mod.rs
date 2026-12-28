@@ -1,6 +1,7 @@
 pub mod common;
 pub mod dashboard;
 pub mod devices;
+pub mod events;
 pub mod integrations;
 pub mod ips;
 pub mod networks;

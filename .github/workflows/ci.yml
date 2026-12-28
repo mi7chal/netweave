@@ -3,6 +3,8 @@ name: CI
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -20,9 +22,9 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       version: ${{ steps.filter.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: filter
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           filters: |
             backend:
@@ -32,8 +34,13 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.cargo/**'
+              - 'rust-toolchain.toml'
+              - 'Dockerfile'
+              - '.github/workflows/**'
             frontend:
               - 'web/**'
+              - 'Dockerfile'
+              - '.github/workflows/**'
             version:
               - 'Cargo.toml'
               - 'web/package.json'
@@ -63,10 +70,28 @@ jobs:
       DEFAULT_ADMIN_USER: integration-admin
       DEFAULT_ADMIN_PASSWORD: integration-admin-password
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build frontend assets for rust-embed
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
           components: clippy, rustfmt
 
@@ -97,7 +122,7 @@ jobs:
     if: needs.changes.outputs.version == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check versions (Cargo/package full, compose major.minor)
         run: |
@@ -112,8 +137,8 @@ jobs:
 
           if [[ "$CARGO_VERSION" != "$PKG_VERSION" ]]; then
             echo ""
-            echo "ERROR: version mismatch (Cargo.toml vs package.json)!"
-            echo "  Keep them synced via release-plz (release-pr/update flow)."
+            echo "ERROR: version mismatch (Cargo.toml vs web/package.json)!"
+            echo "  Keep Cargo.toml, Cargo.lock, and web/package.json in sync."
             exit 1
           fi
 
@@ -130,25 +155,31 @@ jobs:
           echo "  compose.yaml  : $COMPOSE_VERSION (from Cargo $CARGO_MINOR_VERSION)"
 
   frontend:
-    name: Frontend (React)
+    name: Frontend (Svelte)
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 25
+          node-version: 22
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+        working-directory: web
+
+      - name: Check formatting
+        run: pnpm format:check
         working-directory: web
 
       - name: Lint
