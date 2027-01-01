@@ -1,6 +1,6 @@
 [package]
 name = "netweave"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2021"
 description = "Lightweight IPAM & HomeLab Dashboard"
 license = "Apache-2.0"

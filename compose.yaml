@@ -7,7 +7,7 @@
 
 services:
   app:
-    image: mi7chal/netweave:0.2
+    image: mi7chal/netweave:0.3
     container_name: netweave
     env_file: [.env]
     environment:
