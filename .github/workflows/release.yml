@@ -58,22 +58,13 @@ jobs:
         env:
           GITHUB_REPO: ${{ github.repository }}
 
-      - name: Open release PR
+      - name: Open or update release PR
         if: steps.plan.outputs.releasable == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           new_ver="${{ steps.plan.outputs.new_version }}"
           branch="release/v${new_ver}"
-
-          # Skip if a release PR already exists for this version
-          if gh pr list --head "${branch}" --json number --jq '.[0].number' 2>/dev/null | grep -q .; then
-            echo "::notice::Release PR for v${new_ver} already exists, skipping"
-            exit 0
-          fi
-
-          # Clean up stale branch from any previous failed run
-          git push origin --delete "${branch}" 2>/dev/null || true
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -89,14 +80,20 @@ jobs:
 
           git add Cargo.toml Cargo.lock web/package.json compose.yaml CHANGELOG.md
           git commit -m "chore(release): v${new_ver}"
-          git push origin "${branch}"
+          # Force-push in place so an open release PR updates instead of closing on delete
+          git push --force origin "${branch}"
 
           # Extract this version's changelog section for PR body
           body=$(awk "/^## \[${new_ver}\]/{found=1; next} /^## \[/{if(found) exit} found" CHANGELOG.md)
           pr_body=$(printf "## Release v%s\n\n%s" "${new_ver}" "${body}")
 
-          gh pr create \
-            --base main \
-            --head "${branch}" \
-            --title "release: v${new_ver}" \
-            --body "${pr_body}"
+          existing=$(gh pr list --state open --head "${branch}" --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "release: v${new_ver}" --body "${pr_body}"
+          else
+            gh pr create \
+              --base main \
+              --head "${branch}" \
+              --title "release: v${new_ver}" \
+              --body "${pr_body}"
+          fi
