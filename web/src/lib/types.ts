@@ -193,6 +193,7 @@ export interface AuthUser {
   id: string;
   username: string;
   role: UserRole;
+  oidc_linked?: boolean;
 }
 
 export type SettingsResponse = Record<string, string>;

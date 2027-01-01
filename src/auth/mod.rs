@@ -100,6 +100,14 @@ pub struct AuthUser {
     pub role: Role,
 }
 
+/// Response for `/api/auth/me` without altering the session payload shape.
+#[derive(Serialize)]
+pub struct MeResponse {
+    #[serde(flatten)]
+    pub user: AuthUser,
+    pub oidc_linked: bool,
+}
+
 /// Login DTO
 #[derive(Deserialize)]
 pub struct LoginPayload {
@@ -215,7 +223,7 @@ pub async fn login_username_password(
 pub async fn me_handler(
     State(state): State<AppState>,
     session: Session,
-) -> AppResult<Json<AuthUser>> {
+) -> AppResult<Json<MeResponse>> {
     let user = session
         .get::<AuthUser>(AUTH_SESSION_KEY)
         .await
@@ -229,10 +237,13 @@ pub async fn me_handler(
     };
 
     match state.db.get_user_by_id(session_user.id).await? {
-        Some(creds) if creds.is_active => Ok(Json(AuthUser {
-            id: creds.id,
-            username: creds.username,
-            role: Role::from_str(&creds.role).unwrap_or(Role::Viewer),
+        Some(creds) if creds.is_active => Ok(Json(MeResponse {
+            user: AuthUser {
+                id: creds.id,
+                username: creds.username,
+                role: Role::from_str(&creds.role).unwrap_or(Role::Viewer),
+            },
+            oidc_linked: creds.auth_subject_id.is_some(),
         })),
         _ => {
             let _ = session.flush().await;
@@ -323,6 +334,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
             "/login",
             get(oidc_handlers::oidc_login).post(login_username_password),
         )
+        .route("/link", get(oidc_handlers::oidc_link))
         .route(
             "/change-password",
             axum::routing::post(change_password_handler),
