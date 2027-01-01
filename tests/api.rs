@@ -663,3 +663,138 @@ async fn deleting_device_preserves_linked_service() {
     let srv_json = response_json(srv_resp).await;
     assert!(srv_json.get("device_id").is_some_and(|v| v.is_null()));
 }
+
+#[tokio::test]
+#[ignore = "requires DATABASE_URL and running Postgres"]
+async fn oidc_link_is_auth_only_and_users_update_ignores_auth_subject_id() {
+    let _guard = ENV_LOCK.lock().await;
+    let suffix = unique_suffix();
+    let (mut service, admin_cookie) = admin_service_and_cookie().await;
+
+    // 1. Unauthenticated /api/auth/link returns 401.
+    let unauth_link = Request::get("http://localhost/api/auth/link")
+        .body(Body::empty())
+        .unwrap();
+    let unauth_resp = service
+        .ready()
+        .await
+        .unwrap()
+        .call(unauth_link)
+        .await
+        .unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. /api/auth/me exposes oidc_linked boolean.
+    let me_req = Request::get("http://localhost/api/auth/me")
+        .header(header::COOKIE, &admin_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let me_resp = service.ready().await.unwrap().call(me_req).await.unwrap();
+    assert_eq!(me_resp.status(), StatusCode::OK);
+    let me_json = response_json(me_resp).await;
+    assert!(me_json
+        .get("oidc_linked")
+        .and_then(|v| v.as_bool())
+        .is_some());
+
+    // 3. Admins cannot assign auth_subject_id to another user via PUT /api/users/{id}.
+    let viewer_name = format!("link-viewer-{}", suffix);
+    let create_req = Request::post("http://localhost/api/users")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &admin_cookie)
+        .body(Body::from(
+            json!({
+                "username": viewer_name,
+                "email": format!("{}@example.com", viewer_name),
+                "role": "VIEWER",
+                "password": "viewer-password-123",
+                "is_active": true
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let viewer_id = response_json(
+        service
+            .ready()
+            .await
+            .unwrap()
+            .call(create_req)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let viewer_id = viewer_id.as_str().expect("viewer id");
+
+    let spoofed_sub = format!("sub-{}", suffix);
+    let update_req = Request::put(format!("http://localhost/api/users/{}", viewer_id))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &admin_cookie)
+        .body(Body::from(
+            json!({ "auth_subject_id": spoofed_sub }).to_string(),
+        ))
+        .unwrap();
+    let update_resp = service
+        .ready()
+        .await
+        .unwrap()
+        .call(update_req)
+        .await
+        .unwrap();
+    assert_eq!(update_resp.status(), StatusCode::OK);
+
+    let get_req = Request::get(format!("http://localhost/api/users/{}", viewer_id))
+        .header(header::COOKIE, &admin_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let user_json =
+        response_json(service.ready().await.unwrap().call(get_req).await.unwrap()).await;
+    assert!(
+        user_json
+            .get("auth_subject_id")
+            .is_some_and(|v| v.is_null()),
+        "PUT /api/users/{{id}} must not set auth_subject_id"
+    );
+
+    // 4. link_auth_subject_id is atomic and rejects duplicate subjects across users.
+    dotenvy::dotenv().ok();
+    let db_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&db_url)
+        .await
+        .unwrap();
+    let db = netweave::db::Db::new(pool);
+    let viewer_uuid = Uuid::parse_str(viewer_id).unwrap();
+
+    assert!(db
+        .link_auth_subject_id(viewer_uuid, &spoofed_sub)
+        .await
+        .unwrap());
+    // Already-linked account must not be overwritten.
+    assert!(!db
+        .link_auth_subject_id(viewer_uuid, &format!("{}-other", spoofed_sub))
+        .await
+        .unwrap());
+
+    let second_name = format!("link-viewer-2-{}", suffix);
+    let second_id = db
+        .create_user(
+            &second_name,
+            &format!("{}@example.com", second_name),
+            None,
+            "VIEWER",
+            true,
+        )
+        .await
+        .unwrap();
+    let dup_err = db
+        .link_auth_subject_id(second_id, &spoofed_sub)
+        .await
+        .unwrap_err();
+    assert!(
+        dup_err
+            .to_string()
+            .contains("OIDC subject ID already linked"),
+        "unexpected error: {dup_err}"
+    );
+}

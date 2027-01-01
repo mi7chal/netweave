@@ -129,11 +129,14 @@ impl Db {
         user_id: Uuid,
         subject: &str,
     ) -> Result<bool, anyhow::Error> {
-        let res = sqlx::query("UPDATE users SET auth_subject_id = $1 WHERE id = $2")
-            .bind(subject)
-            .bind(user_id)
-            .execute(&self.pool)
-            .await?;
+        let res = sqlx::query(
+            "UPDATE users SET auth_subject_id = $1 WHERE id = $2 AND auth_subject_id IS NULL",
+        )
+        .bind(subject)
+        .bind(user_id)
+        .execute(&self.pool)
+        .await
+        .map_err(map_user_db_error)?;
         Ok(res.rows_affected() > 0)
     }
 
@@ -264,6 +267,12 @@ pub fn map_user_db_error(err: sqlx::Error) -> anyhow::Error {
                 || msg.contains("users.email")
             {
                 return anyhow!("Email already exists");
+            }
+            if constraint.contains("users_auth_subject_id_key")
+                || msg.contains("users_auth_subject_id_key")
+                || msg.contains("users.auth_subject_id")
+            {
+                return anyhow!("OIDC subject ID already linked");
             }
         }
     }

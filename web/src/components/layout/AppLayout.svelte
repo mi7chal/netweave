@@ -1,8 +1,9 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { SvelteURLSearchParams } from "svelte/reactivity";
   import { auth } from "@/lib/auth.svelte";
   import { router } from "@/lib/router.svelte";
-  import { serverState, checkServerHealth } from "@/lib/api.svelte";
+  import { serverState, checkServerHealth, fetchApi } from "@/lib/api.svelte";
   import Link from "@/lib/Link.svelte";
   import SchemaModal from "@/components/ui/SchemaModal.svelte";
   import CommandPalette from "@/components/ui/CommandPalette.svelte";
@@ -17,6 +18,8 @@
     WifiOff,
     RefreshCw,
     Search,
+    Shield,
+    ShieldCheck,
   } from "@lucide/svelte";
 
   interface Props {
@@ -29,6 +32,42 @@
   let mobileOpen = $state(false);
   let isPasswordModalOpen = $state(false);
   let isCommandOpen = $state(false);
+  let oidcEnabled = $state(false);
+
+  $effect(() => {
+    if (!showNavigation || !auth.isAuthenticated) return;
+    fetchApi<{ oidc_enabled?: boolean }>("/api/auth/check-oidc", {
+      silent: true,
+    })
+      .then((data) => {
+        oidcEnabled = Boolean(data?.oidc_enabled);
+      })
+      .catch(() => {});
+  });
+
+  $effect(() => {
+    if (!showNavigation || typeof window === "undefined") return;
+    const params = new SvelteURLSearchParams(window.location.search);
+    const sso = params.get("sso");
+    if (!sso) return;
+    if (sso === "linked") {
+      toast.success("SSO account linked successfully.");
+      auth.init();
+    } else if (sso === "already_linked") {
+      toast.info("Your account is already linked to SSO.");
+    } else if (sso === "in_use") {
+      toast.error("That SSO account is already linked to another user.");
+    } else if (sso === "link_failed") {
+      toast.error("Failed to link SSO account. Please try again.");
+    }
+    params.delete("sso");
+    const qs = params.toString();
+    window.history.replaceState(
+      {},
+      document.title,
+      qs ? `${window.location.pathname}?${qs}` : window.location.pathname
+    );
+  });
 
   function handleWindowKeydown(e: KeyboardEvent) {
     if (e.key === "Escape" && mobileOpen) {
@@ -194,6 +233,27 @@
       <KeyRound class="size-3.5" />
       <span>Password</span>
     </button>
+    {#if oidcEnabled && auth.user}
+      {#if auth.user.oidc_linked}
+        <div
+          class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-sans text-xs font-medium text-emerald-600 dark:text-emerald-400"
+        >
+          <ShieldCheck class="size-3.5" />
+          <span>SSO linked</span>
+        </div>
+      {:else}
+        <a
+          href="/api/auth/link"
+          onclick={() => {
+            if (isMobile) mobileOpen = false;
+          }}
+          class="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-sans text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        >
+          <Shield class="size-3.5" />
+          <span>Link SSO</span>
+        </a>
+      {/if}
+    {/if}
     <button
       type="button"
       onclick={handleLogout}
