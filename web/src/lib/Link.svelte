@@ -9,9 +9,19 @@
     children?: Snippet;
   }
 
-  let { href, class: className = "", children, ...restProps }: Props = $props();
+  let {
+    href,
+    class: className = "",
+    onclick,
+    children,
+    ...restProps
+  }: Props = $props();
 
-  function handleClick(e: MouseEvent) {
+  function handleClick(
+    e: MouseEvent & { currentTarget: EventTarget & HTMLAnchorElement }
+  ) {
+    onclick?.(e);
+
     if (
       e.defaultPrevented ||
       e.button !== 0 ||
@@ -23,18 +33,18 @@
       return;
     }
 
-    if (
-      href.startsWith("/") &&
-      !href.startsWith("//") &&
-      !restProps.target &&
-      restProps.target !== "_blank"
-    ) {
+    const isInternal = href.startsWith("/") && !href.startsWith("//");
+    const opensInSelf = !restProps.target || restProps.target === "_self";
+    const isDownload =
+      restProps.download != null && restProps.download !== false;
+
+    if (isInternal && opensInSelf && !isDownload) {
       e.preventDefault();
       router.navigate(href);
     }
   }
 </script>
 
-<a {href} class={className} onclick={handleClick} {...restProps}>
+<a {...restProps} {href} class={className} onclick={handleClick}>
   {@render children?.()}
 </a>
